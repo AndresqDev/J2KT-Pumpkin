@@ -15,7 +15,7 @@ Java-to-Kotlin translator for Pumpkin plugins targeting Kotlin/Wasm. It compiles
 
 | Component | Version |
 |---|---|
-| J2KT Pumpkin | 0.1.5 |
+| J2KT Pumpkin | 0.1.6 |
 | Pumpkin Stub | 0.2.0 |
 | Java | 21 |
 | Kotlin | 2.4.0 |
@@ -41,7 +41,7 @@ The translator targets the synchronous v0.1 WIT ABI. The async `pumpkin:plugin@0
 Output:
 
 ```text
-build/libs/j2kt-pumpkin-0.1.5-all.jar
+build/libs/j2kt-pumpkin-0.1.6-all.jar
 ```
 
 Run the tests:
@@ -63,7 +63,7 @@ The Wasm suite publishes `pumpkin-api-kt` to Maven Local when the artifacts are 
 Translate a Java source tree:
 
 ```bash
-java -jar build/libs/j2kt-pumpkin-0.1.5-all.jar \
+java -jar build/libs/j2kt-pumpkin-0.1.6-all.jar \
   --target pumpkin \
   --classpath libs/pumpkin-stub.jar \
   --out generated \
@@ -83,7 +83,19 @@ The translator covers the Java constructs exercised by the test suite, including
 - Collections, arrays, numeric conversions, strings, and common `Math`/`Objects` APIs.
 - `switch`, `try`/`catch`/`finally`, multi-catch, and try-with-resources.
 - Java reference equality in strict mode and `.equals` mapping.
+- Simple stream pipelines over collections and arrays (`map`, `filter`, `sorted`, `distinct`, `limit`, `anyMatch`, `count`, `findFirst`, `toList`, `collect(Collectors.toList/toSet/joining)` and similar), translated to Kotlin sequences.
 - Javadoc and common annotations.
+
+## Nullability and equality
+
+Java reference types are emitted as non-null Kotlin types, with these exceptions:
+
+- A parameter or local variable that the code compares with `null`, or assigns `null` to, is nullable.
+- A method that returns `null`, a conditional with a `null` branch, `Map.get` (recognised with the symbol solver), or a local that can hold one of those gets a nullable return type. A call that dereferences the result directly gets `!!`, which keeps Java's `NullPointerException`.
+- An override keeps the inherited non-null signature. When it returns `null`, J2KT reports `J2KT-NULL-001`.
+- A reference cast is emitted as `x as T`. It becomes `x as T?` only when the target is nullable.
+
+In strict mode, `==` between objects becomes `===`. Boxed numbers (`Integer`, `Long`, `Double` and the other wrappers) are the exception: they are compared by value with `==`, because identity on boxed primitives is deprecated in Kotlin and not stable on Kotlin/Wasm. Java code that relies on `Integer` identity (for example, the `-128..127` cache) behaves differently.
 
 ## API coverage
 
@@ -109,7 +121,10 @@ The translator covers the Java constructs exercised by the test suite, including
 
 - Java reflection, dynamic proxies, method handles, threads, `synchronized`, `volatile`, `Executor`, and `CompletableFuture` are not supported.
 - `java.time`, `java.io`, `java.nio`, `java.util.concurrent`, `BigDecimal`, `String.format`, and similar JVM-only APIs are not supported in Wasm.
-- Complex Java streams and complex `switch` fallthrough with control flow are not translated safely.
+- Stream pipelines with other steps (`groupingBy`, `toMap`, `IntStream.range`, stream variables) are kept as Java streams on the JVM target and reported with `J2KT-STREAM-001` on the Pumpkin target. Complex `switch` fallthrough with control flow is not translated safely.
+- A `for` loop that is not a simple counting loop, or whose body changes the loop variable or the collection read by the bound, is emitted as a `while` loop (`J2KT-FOR-001`). `continue` still runs the update expressions.
+- Boxed element types map to nullable Kotlin types: `List<Integer>` becomes `MutableList<Int?>`, which does not satisfy bounds such as `T extends Comparable<T>`. `List.of` and `Set.of` become read-only `listOf` and `setOf`, which cannot be passed where a Java `List` parameter (`MutableList`) is expected.
+- A non-static inner class that declares static members cannot be translated as is: Kotlin inner classes have no companion object (`J2KT-CLASS-001`).
 - Configuration support and persistent plugin settings are not implemented.
 - The generated Kotlin/Wasm wrappers consume resource handles passed to methods. Reusing a `Player` or `TextComponent` after passing it to `BossBar.addPlayer` or `BossBar.setTitle` is invalid. Use `BossBar.removeAll()` to close a bar.
 - A Java utility class with only a private no-argument constructor is currently emitted with an ambiguous Kotlin constructor. Use an abstract utility class or a public constructor.
@@ -119,7 +134,7 @@ The translator covers the Java constructs exercised by the test suite, including
 
 Current verification:
 
-- 32 JVM tests, 27 golden translation cases.
+- 35 JVM tests, 29 golden translation cases.
 - Five API use cases and five packet examples translated to Kotlin/Wasm.
 - Translated components validated with the Pumpkin Gradle plugin and `wasm-tools`.
 - Runtime validation of TPSBar Java against Pumpkin nightly `0.2.2+26.3-26.63` for commands, boss bars, toggling, and player-leave cleanup.
@@ -157,17 +172,17 @@ Release asset name:
 j2kt-pumpkin-<version>-pumpkin-api-<api-version>-wit-<wit-version>-all.jar
 ```
 
-Example for version `0.1.5`:
+Example for version `0.1.6`:
 
 ```text
-j2kt-pumpkin-0.1.5-pumpkin-api-0.1.2-wit-0.1.0-all.jar
+j2kt-pumpkin-0.1.6-pumpkin-api-0.1.2-wit-0.1.0-all.jar
 ```
 
 Publish a release with:
 
 ```bash
-git tag v0.1.5
-git push origin v0.1.5
+git tag v0.1.6
+git push origin v0.1.6
 ```
 
 ## License

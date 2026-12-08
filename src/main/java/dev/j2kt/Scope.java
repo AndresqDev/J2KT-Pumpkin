@@ -39,6 +39,16 @@ public final class Scope {
         return fields.get(name);
     }
 
+    /** True when a local variable or parameter with this name shadows a member. */
+    public boolean isLocal(String name) {
+        for (Map<String, KType> frame : locals) {
+            if (frame.containsKey(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void declareField(String name, KType type) {
         fields.put(name, type);
     }

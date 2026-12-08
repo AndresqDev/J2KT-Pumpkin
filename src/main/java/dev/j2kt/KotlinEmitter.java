@@ -89,6 +89,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -108,6 +109,20 @@ import java.util.regex.Pattern;
  */
 public final class KotlinEmitter {
     private static final Pattern GETTER = Pattern.compile("^(get|is)([A-Z_].*)$");
+    private static final Set<String> STREAM_INTERMEDIATE = Set.of(
+            "map", "filter", "sorted", "distinct", "limit", "skip", "flatMap", "peek",
+            "mapToInt", "mapToLong", "mapToDouble", "mapToObj", "boxed");
+    private static final Set<String> STREAM_TERMINAL = Set.of(
+            "forEach", "anyMatch", "allMatch", "noneMatch", "count", "sum", "findFirst", "findAny",
+            "toList", "min", "max", "reduce", "collect");
+    private static final Set<String> JVM_STREAM_TYPES = Set.of(
+            "Collectors", "Stream", "IntStream", "LongStream", "DoubleStream", "StreamSupport");
+    private static final Set<String> MUTATORS = Set.of(
+            "add", "addAll", "addFirst", "addLast", "remove", "removeAll", "removeIf", "retainAll",
+            "removeFirst", "removeLast", "clear", "put", "putAll", "putIfAbsent", "poll", "pollFirst",
+            "pollLast", "push", "pop", "offer", "append", "insert", "delete", "deleteCharAt", "setLength");
+    private static final Set<String> BOXED_SIMPLE_NAMES = Set.of(
+            "Integer", "Short", "Byte", "Character", "Long", "Float", "Double", "Boolean");
     private static final Pattern SETTER = Pattern.compile("^set([A-Z_].*)$");
 
     private record Promotion(ConstructorDeclaration constructor, List<String> parameters, Set<String> fields) {
@@ -139,8 +154,11 @@ public final class KotlinEmitter {
     private String currentLambdaLabel;
     private UnaryOperator<String> currentLambdaReturnWrapper;
     private int lambdaCounter;
+    private int loopCounter;
     private String currentClass = "";
     private Node currentBody;
+    private final JavaFacts facts = new JavaFacts();
+    private CompilationUnit unit;
 
     public KotlinEmitter(Target target, TranslateOptions options, Diagnostics diagnostics, String currentPackage) {
         this.target = target;
@@ -158,6 +176,7 @@ public final class KotlinEmitter {
 
     public String emit(CompilationUnit unit) {
         String packageName = unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+        this.unit = unit;
 
         registerOriginalImports(unit);
         for (RecordDeclaration record : unit.findAll(RecordDeclaration.class)) {
@@ -409,7 +428,12 @@ public final class KotlinEmitter {
             if (field != null && promotedFields.contains(parameterName)) {
                 VariableDeclarator variable = field.getVariable(0);
                 KType type = types.map(variable.getType());
-                String visibility = visibility(field);
+                JavaFacts.Property property = propertyOf(variable);
+                if (property != null && !field.isFinal() && property.setterVisibility() != null) {
+                    // A primary-constructor property cannot narrow its setter.
+                    return null;
+                }
+                String visibility = property != null ? property.visibility() : visibility(field);
                 String keyword = field.isFinal() ? "val" : "var";
                 parameters.add((visibility.isEmpty() ? "" : visibility + " ") + keyword + " "
                         + name(parameterName) + ": " + type.render());
@@ -422,46 +446,20 @@ public final class KotlinEmitter {
         return new Promotion(constructor, parameters, promotedFields);
     }
 
-    private boolean isPromotedAccessor(MethodDeclaration method, Set<String> promotedFields) {
-        if (promotedFields.isEmpty() || method.getBody().isEmpty()) {
-            return false;
-        }
-        Matcher getter = GETTER.matcher(method.getNameAsString());
-        if (getter.matches() && getter.group(1).equals("get") && method.getParameters().isEmpty()) {
-            String property = propertyName(getter.group(2));
-            if (!promotedFields.contains(property)) {
-                return false;
-            }
-            List<Statement> statements = method.getBody().get().getStatements();
-            return statements.size() == 1 && statements.get(0) instanceof ReturnStmt returnStmt
-                    && returnStmt.getExpression().isPresent()
-                    && isFieldReference(returnStmt.getExpression().get(), property);
-        }
-        Matcher setter = SETTER.matcher(method.getNameAsString());
-        if (setter.matches() && method.getParameters().size() == 1) {
-            String property = propertyName(setter.group(1));
-            if (!promotedFields.contains(property)) {
-                return false;
-            }
-            List<Statement> statements = method.getBody().get().getStatements();
-            return statements.size() == 1
-                    && statements.get(0) instanceof ExpressionStmt expressionStmt
-                    && expressionStmt.getExpression() instanceof AssignExpr assignment
-                    && assignment.getTarget() instanceof FieldAccessExpr fieldAccess
-                    && fieldAccess.getScope().isThisExpr()
-                    && fieldAccess.getNameAsString().equals(property);
-        }
-        return false;
+    /** True when a trivial getter or setter was folded into a Kotlin property declaration. */
+    private boolean isFoldedAccessor(MethodDeclaration method) {
+        return options.convertProperties() && facts.propertyFor(method).isPresent();
     }
 
-    private boolean isFieldReference(Expression expression, String field) {
-        if (expression instanceof NameExpr name) {
-            return name.getNameAsString().equals(field);
+    /** The Kotlin property a field is exposed as, or null when it stays a plain field. */
+    private JavaFacts.Property propertyOf(VariableDeclarator variable) {
+        if (!options.convertProperties()
+                || !(variable.getParentNode().orElse(null) instanceof FieldDeclaration field)
+                || !(field.getParentNode().orElse(null) instanceof TypeDeclaration<?> type)) {
+            return null;
         }
-        if (expression instanceof FieldAccessExpr access) {
-            return access.getScope().isThisExpr() && access.getNameAsString().equals(field);
-        }
-        return false;
+        JavaFacts.Property property = facts.properties(type).get(variable.getNameAsString());
+        return property != null && property.field() == variable ? property : null;
     }
 
     private boolean isSamInterface(ClassOrInterfaceDeclaration declaration) {
@@ -498,7 +496,29 @@ public final class KotlinEmitter {
         if (isSealed(declaration)) {
             result.append("sealed ");
         }
+        if (isInnerClass(declaration)) {
+            result.append("inner ");
+        }
         return result.toString();
+    }
+
+    /**
+     * A non-static member class of a class, enum or record holds a reference to
+     * its outer instance in Java; Kotlin needs the inner modifier for that.
+     */
+    private boolean isInnerClass(ClassOrInterfaceDeclaration declaration) {
+        if (declaration.isInterface() || declaration.isStatic() || declaration.isLocalClassDeclaration()) {
+            return false;
+        }
+        Node parent = declaration.getParentNode().orElse(null);
+        boolean member = parent instanceof ClassOrInterfaceDeclaration outer && !outer.isInterface()
+                || parent instanceof EnumDeclaration || parent instanceof RecordDeclaration;
+        if (member && declaration.getMembers().stream().anyMatch(this::belongsToCompanion)) {
+            diagnostics.warn("J2KT-CLASS-001",
+                    "Inner class '" + declaration.getNameAsString() + "' declares static members; Kotlin inner classes cannot have a companion object. Move them to the outer class or make the class static.",
+                    declaration);
+        }
+        return member;
     }
 
     private String supertypes(ClassOrInterfaceDeclaration declaration, boolean isInterface,
@@ -568,7 +588,7 @@ public final class KotlinEmitter {
 
         for (BodyDeclaration<?> member : members) {
             if (member instanceof MethodDeclaration method && !method.isStatic()) {
-                if (promotion != null && isPromotedAccessor(method, promotion.fields())) {
+                if (isFoldedAccessor(method)) {
                     continue;
                 }
                 emitMethod(method, false, isInterface);
@@ -601,9 +621,7 @@ public final class KotlinEmitter {
                     scope.declareField(variable.getNameAsString(), fieldType(field, variable));
                 }
             } else if (member instanceof MethodDeclaration method) {
-                KType returnType = method.getType().isVoidType()
-                        ? KType.UNIT
-                        : types.map(method.getType());
+                KType returnType = methodReturnType(method, hasAnnotation(method, "Override"));
                 scope.declareMethod(method.getNameAsString(), returnType);
             }
         }
@@ -674,7 +692,8 @@ public final class KotlinEmitter {
                         variable);
             }
             String keyword = isConst ? "const val" : (isVal || inInterface ? "val" : "var");
-            String visibility = inInterface ? "" : visibility(field);
+            JavaFacts.Property property = inCompanion || inInterface ? null : propertyOf(variable);
+            String visibility = inInterface ? "" : property != null ? property.visibility() : visibility(field);
             String declaration = (visibility.isEmpty() ? "" : visibility + " ")
                     + keyword + " " + name(variable.getNameAsString()) + ": " + type.render();
 
@@ -691,6 +710,11 @@ public final class KotlinEmitter {
                 out.line(prefix + "lateinit " + keyword + " " + name(variable.getNameAsString()) + ": " + type.render());
             } else {
                 out.line(declaration + " = " + types.defaultValue(type));
+            }
+            if (property != null && property.setterVisibility() != null && keyword.equals("var")) {
+                out.indent();
+                out.line(property.setterVisibility() + " set");
+                out.dedent();
             }
         }
     }
@@ -744,7 +768,7 @@ public final class KotlinEmitter {
         out.line((visibility.isEmpty() ? "" : visibility + " ") + "constructor(" + params + ") : " + delegation + " {");
         out.indent();
         scope.push();
-        declareParameters(constructor.getParameters());
+        declareParameters(constructor.getParameters(), constructor.getBody(), true);
         Node previousBody = currentBody;
         currentBody = constructor.getBody();
         emitParameterCopies(constructor.getParameters(), constructor.getBody());
@@ -805,12 +829,21 @@ public final class KotlinEmitter {
         String typeParams = typeParameters(method.getTypeParameters());
         String typePrefix = typeParams.isEmpty() ? "" : typeParams + " ";
         String name = name(method.getNameAsString());
-        String params = parameters(method.getParameters(), method.getBody().orElse(null));
+        // Overrides must keep the inherited signature, so their parameters are not re-typed.
+        boolean inferNullable = !override;
+        String params = parameters(method.getParameters(), method.getBody().orElse(null), inferNullable);
+        KType declaredReturn = methodReturnType(method, override);
+        if (override && !declaredReturn.isNullable() && declaredReturn.isReferenceType()
+                && JavaFacts.returnsNull(method)) {
+            diagnostics.warn("J2KT-NULL-001",
+                    "Method '" + method.getNameAsString() + "' can return null but overrides a signature emitted as non-null; make the inherited return type nullable.",
+                    method);
+        }
         String returnType;
         if (lifecycle) {
             returnType = ": Result<Unit>";
         } else {
-            returnType = method.getType().isVoidType() ? "" : ": " + types.map(method.getType()).render();
+            returnType = method.getType().isVoidType() ? "" : ": " + declaredReturn.render();
         }
         String throwsAnnotation = throwsAnnotation(method);
         if (!throwsAnnotation.isEmpty()) {
@@ -839,7 +872,7 @@ public final class KotlinEmitter {
                     + "(" + params + ")" + returnType + " = runCatching {");
             out.indent();
             scope.push();
-            declareParameters(method.getParameters());
+            declareParameters(method.getParameters(), method.getBody().orElse(null), inferNullable);
             Node previousBody = currentBody;
             currentBody = method.getBody().orElseThrow();
             boolean previousResultBlock = inResultBlock;
@@ -858,11 +891,11 @@ public final class KotlinEmitter {
         out.line((visibility.isEmpty() ? "" : visibility + " ") + modifiers + "fun " + typePrefix + name + "(" + params + ")" + returnType + " {");
         out.indent();
         scope.push();
-        declareParameters(method.getParameters());
+        declareParameters(method.getParameters(), method.getBody().orElse(null), inferNullable);
         Node previousBody = currentBody;
         KType previousReturn = currentMethodReturn;
         currentBody = method.getBody().orElseThrow();
-        currentMethodReturn = method.getType().isVoidType() ? KType.UNIT : types.map(method.getType());
+        currentMethodReturn = declaredReturn;
         emitParameterCopies(method.getParameters(), method.getBody().orElse(null));
         emitBlockContents(method.getBody().orElseThrow());
         currentMethodReturn = previousReturn;
@@ -870,6 +903,21 @@ public final class KotlinEmitter {
         scope.pop();
         out.dedent();
         out.line("}");
+    }
+
+    /**
+     * Kotlin return type of a method. A method that can return null in Java gets a
+     * nullable return type, unless it overrides an inherited signature.
+     */
+    private KType methodReturnType(MethodDeclaration method, boolean override) {
+        if (method.getType().isVoidType()) {
+            return KType.UNIT;
+        }
+        KType type = types.map(method.getType());
+        if (!override && !type.isNullable() && type.isReferenceType() && JavaFacts.returnsNull(method)) {
+            type = type.asNullable();
+        }
+        return type;
     }
 
     private boolean isPumpkinLifecycle(MethodDeclaration method) {
@@ -920,29 +968,46 @@ public final class KotlinEmitter {
     }
 
     private String parameters(NodeList<Parameter> parameters, Node body) {
+        return parameters(parameters, body, true);
+    }
+
+    /**
+     * Renders a parameter list. When {@code inferNullable} is set, a reference
+     * parameter that the body compares with (or assigns) null is emitted as
+     * nullable, because the Java code expects callers to pass null.
+     */
+    private String parameters(NodeList<Parameter> parameters, Node body, boolean inferNullable) {
         List<String> result = new ArrayList<>();
         for (Parameter parameter : parameters) {
             emitParameterAnnotations(parameter.getAnnotations());
-            KType type = types.map(parameter.getType());
-            if (parameter.getType() instanceof ArrayType arrayType && parameter.isVarArgs()) {
-                type = types.map(arrayType.getComponentType());
-            }
+            // For `T... values` JavaParser reports the element type T.
+            KType type = parameterType(parameter, body, inferNullable);
             String prefix = parameter.isVarArgs() ? "vararg " : "";
             result.add(prefix + name(parameter.getNameAsString()) + ": " + type.render());
         }
         return String.join(", ", result);
     }
 
-    private void declareParameters(NodeList<Parameter> parameters) {
+    private void declareParameters(NodeList<Parameter> parameters, Node body, boolean inferNullable) {
         for (Parameter parameter : parameters) {
             KType type;
-            if (parameter.isVarArgs() && parameter.getType() instanceof ArrayType arrayType) {
-                type = types.map(arrayType.getComponentType());
+            if (parameter.isVarArgs()) {
+                // Inside the function a vararg parameter is an array (values.size, values[i]).
+                type = types.map(new ArrayType(parameter.getType().clone()));
             } else {
-                type = types.map(parameter.getType());
+                type = parameterType(parameter, body, inferNullable);
             }
             scope.declare(parameter.getNameAsString(), type);
         }
+    }
+
+    private KType parameterType(Parameter parameter, Node body, boolean inferNullable) {
+        KType type = types.map(parameter.getType());
+        if (inferNullable && !parameter.isVarArgs() && type.isReferenceType() && !type.isNullable()
+                && JavaFacts.isNullChecked(parameter.getNameAsString(), body)) {
+            type = type.asNullable();
+        }
+        return type;
     }
 
     private void emitParameterAnnotations(NodeList<AnnotationExpr> annotations) {
@@ -1105,7 +1170,7 @@ public final class KotlinEmitter {
             if (member instanceof ConstructorDeclaration constructor) {
                 emitEnumConstructorBody(constructor, promoted.keySet());
             } else if (member instanceof MethodDeclaration method) {
-                if (isPromotedAccessor(method, promoted.keySet())) {
+                if (isFoldedAccessor(method)) {
                     continue;
                 }
                 emitMethod(method, false, false);
@@ -1151,7 +1216,14 @@ public final class KotlinEmitter {
                                 .findFirst().orElse(parameterName);
                         FieldDeclaration field = declaration.getFieldByName(fieldName).orElse(null);
                         String keyword = field != null && field.isFinal() ? "val" : "var";
-                        params.add(keyword + " " + name(fieldName) + ": "
+                        String visibility = "";
+                        if (field != null && !options.convertProperties()) {
+                            // The getter is kept, so the field must not generate a clashing accessor.
+                            visibility = visibility(field);
+                        } else if (field != null && propertyOf(field.getVariable(0)) != null) {
+                            visibility = propertyOf(field.getVariable(0)).visibility();
+                        }
+                        params.add((visibility.isEmpty() ? "" : visibility + " ") + keyword + " " + name(fieldName) + ": "
                                 + types.map(parameter.getType()).render());
                     } else {
                         params.add(name(parameterName) + ": "
@@ -1417,6 +1489,10 @@ public final class KotlinEmitter {
     }
 
     private void emitLocalDeclaration(VariableDeclarationExpr declaration) {
+        emitLocalDeclaration(declaration, false);
+    }
+
+    private void emitLocalDeclaration(VariableDeclarationExpr declaration, boolean forceVar) {
         for (VariableDeclarator variable : declaration.getVariables()) {
             KType type;
             if (variable.getType().isVarType() && variable.getInitializer().isPresent()) {
@@ -1426,6 +1502,10 @@ public final class KotlinEmitter {
             }
             if (variable.getInitializer().isPresent()
                     && variable.getInitializer().get() instanceof NullLiteralExpr) {
+                type = type.asNullable();
+            }
+            if (type.isReferenceType() && !type.isNullable()
+                    && JavaFacts.isNullChecked(variable.getNameAsString(), declarationScope(declaration))) {
                 type = type.asNullable();
             }
             if (variable.getInitializer().isPresent()) {
@@ -1438,7 +1518,7 @@ public final class KotlinEmitter {
                 }
                 String initializer = emitExpression(variable.getInitializer().get(), type);
                 initializer = coerce(initializer, initializerType, type);
-                boolean reassigned = isAssigned(variable.getNameAsString(),
+                boolean reassigned = forceVar || isAssigned(variable.getNameAsString(),
                         currentBody == null ? declaration : currentBody);
                 String keyword = reassigned ? "var" : "val";
                 out.line(keyword + " " + name(variable.getNameAsString()) + ": " + type.render()
@@ -1448,6 +1528,18 @@ public final class KotlinEmitter {
             }
             scope.declare(variable.getNameAsString(), type);
         }
+    }
+
+    /** The statement block (or loop) a local variable is visible in. */
+    private Node declarationScope(VariableDeclarationExpr declaration) {
+        for (Node current = declaration.getParentNode().orElse(null); current != null;
+             current = current.getParentNode().orElse(null)) {
+            if (current instanceof BlockStmt || current instanceof ForStmt
+                    || current instanceof com.github.javaparser.ast.stmt.ForEachStmt) {
+                return current;
+            }
+        }
+        return declaration;
     }
 
     private boolean isPumpkinNullableCall(Expression expression) {
@@ -1502,7 +1594,7 @@ public final class KotlinEmitter {
         for (InstanceOfExpr instanceOf : ifStmt.getCondition().findAll(InstanceOfExpr.class)) {
             if (instanceOf.getPattern().isPresent()
                     && instanceOf.getPattern().get() instanceof com.github.javaparser.ast.expr.TypePatternExpr pattern) {
-                scope.declare(pattern.getNameAsString(), types.map(pattern.getType()));
+                scope.declare(pattern.getNameAsString(), types.map(pattern.getType()).asNonNull());
             }
         }
         String condition = emitExpression(ifStmt.getCondition(), KType.BOOLEAN);
@@ -1510,26 +1602,58 @@ public final class KotlinEmitter {
         out.indent();
         emitStatementBody(ifStmt.getThenStmt());
         out.dedent();
+        if (ifStmt.getElseStmt().isPresent()) {
+            // A negated pattern (!(x instanceof T t)) binds t in the else branch, so the
+            // aliases stay active there.
+            Statement elseStmt = ifStmt.getElseStmt().get();
+            out.line("} else {");
+            out.indent();
+            if (elseStmt instanceof IfStmt nested) {
+                emitIf(nested);
+            } else {
+                emitStatementBody(elseStmt);
+            }
+            out.dedent();
+        }
+        out.line("}");
         scope.pop();
         aliases.pop();
-        if (ifStmt.getElseStmt().isPresent()) {
-            Statement elseStmt = ifStmt.getElseStmt().get();
-            if (elseStmt instanceof IfStmt nested) {
-                out.line("} else {");
-                out.indent();
-                emitIf(nested);
-                out.dedent();
-                out.line("}");
-            } else {
-                out.line("} else {");
-                out.indent();
-                emitStatementBody(elseStmt);
-                out.dedent();
-                out.line("}");
-            }
-        } else {
-            out.line("}");
+
+        // Java flow scoping: after `if (!(x instanceof T t)) return;` the binding t is in
+        // scope for the rest of the block.
+        InstanceOfExpr negated = negatedPattern(ifStmt.getCondition());
+        if (negated != null && ifStmt.getElseStmt().isEmpty()
+                && JavaFacts.cannotCompleteNormally(ifStmt.getThenStmt())) {
+            var pattern = (com.github.javaparser.ast.expr.TypePatternExpr) negated.getPattern().orElseThrow();
+            KType type = types.map(pattern.getType()).asNonNull();
+            String value = emitExpression(negated.getExpression(), null);
+            // A parameter or local that is never reassigned is smart-cast after the if.
+            boolean stable = negated.getExpression() instanceof NameExpr nameExpr
+                    && scope.isLocal(nameExpr.getNameAsString())
+                    && !isAssigned(nameExpr.getNameAsString(), currentBody == null ? ifStmt : currentBody);
+            out.line("val " + name(pattern.getNameAsString()) + ": " + type.render() + " = "
+                    + (stable ? value : maybeParen(value, negated.getExpression(), 13) + " as " + type.render()));
+            scope.declare(pattern.getNameAsString(), type);
         }
+    }
+
+    private InstanceOfExpr negatedPattern(Expression condition) {
+        Expression current = condition;
+        while (current instanceof EnclosedExpr enclosed) {
+            current = enclosed.getInner();
+        }
+        if (!(current instanceof UnaryExpr unary) || unary.getOperator() != UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return null;
+        }
+        Expression inner = unary.getExpression();
+        while (inner instanceof EnclosedExpr enclosed) {
+            inner = enclosed.getInner();
+        }
+        if (inner instanceof InstanceOfExpr instanceOf && instanceOf.getPattern().isPresent()
+                && instanceOf.getPattern().get() instanceof com.github.javaparser.ast.expr.TypePatternExpr) {
+            return instanceOf;
+        }
+        return null;
     }
 
     private void emitFor(ForStmt forStmt) {
@@ -1546,7 +1670,10 @@ public final class KotlinEmitter {
             if (compare.isPresent() && compare.get() instanceof BinaryExpr binary
                     && binary.getLeft() instanceof NameExpr left
                     && left.getNameAsString().equals(varName)
-                    && isSimpleIntegerUpdate(forStmt.getUpdate().get(0), varName)) {
+                    && isSimpleIntegerUpdate(forStmt.getUpdate().get(0), varName)
+                    // A Kotlin range fixes the loop variable and evaluates the bound once.
+                    && !isAssigned(varName, forStmt.getBody())
+                    && !boundMayChange(binary.getRight(), forStmt.getBody())) {
                 String start = variable.getInitializer().map(value -> emitExpression(value, KType.INT)).orElse("0");
                 String end = emitExpression(binary.getRight(), KType.INT);
                 int step = loopStep(forStmt.getUpdate().get(0), varName);
@@ -1592,24 +1719,112 @@ public final class KotlinEmitter {
         }
 
         diagnostics.warn("J2KT-FOR-001",
-                "Non-canonical Java for-loop emitted as a while-loop. Verify continue/break behaviour.",
+                "Non-canonical Java for-loop emitted as a while-loop.",
                 forStmt);
         out.line("run {");
         out.indent();
+        scope.push();
         for (Expression initialization : forStmt.getInitialization()) {
-            out.line(emitExpression(initialization, null));
+            if (initialization instanceof VariableDeclarationExpr declaration) {
+                // `int i = 0, j = n` declares one mutable Kotlin variable per declarator.
+                emitLocalDeclaration(declaration, true);
+            } else {
+                out.line(emitExpression(initialization, null));
+            }
         }
         String condition = forStmt.getCompare().map(value -> emitExpression(value, KType.BOOLEAN)).orElse("true");
-        out.line((loopLabel == null ? "" : loopLabel + "@ ") + "while (" + condition + ") {");
-        out.indent();
-        emitStatementBody(forStmt.getBody());
-        for (Expression update : forStmt.getUpdate()) {
-            out.line(emitExpression(update, null));
+        String labelPrefix = loopLabel == null ? "" : loopLabel + "@ ";
+        if (!forStmt.getUpdate().isEmpty() && continuesLoop(forStmt, loopLabel)) {
+            // Java runs the update expressions after `continue`; a plain while loop would
+            // skip them. Run them at the top of every iteration but the first instead.
+            String firstPass = "j2ktFirstPass" + (loopCounter == 0 ? "" : loopCounter);
+            loopCounter++;
+            out.line("var " + firstPass + " = true");
+            out.line(labelPrefix + "while (true) {");
+            out.indent();
+            out.line("if (" + firstPass + ") {");
+            out.indent();
+            out.line(firstPass + " = false");
+            out.dedent();
+            out.line("} else {");
+            out.indent();
+            for (Expression update : forStmt.getUpdate()) {
+                out.line(emitExpression(update, null));
+            }
+            out.dedent();
+            out.line("}");
+            if (forStmt.getCompare().isPresent()) {
+                out.line("if (!(" + condition + ")) {");
+                out.indent();
+                out.line("break");
+                out.dedent();
+                out.line("}");
+            }
+            emitStatementBody(forStmt.getBody());
+        } else {
+            out.line(labelPrefix + "while (" + condition + ") {");
+            out.indent();
+            emitStatementBody(forStmt.getBody());
+            for (Expression update : forStmt.getUpdate()) {
+                out.line(emitExpression(update, null));
+            }
         }
         out.dedent();
         out.line("}");
+        scope.pop();
         out.dedent();
         out.line("}");
+    }
+
+    /** True when the body has a continue that targets this for loop. */
+    private boolean continuesLoop(ForStmt forStmt, String label) {
+        for (ContinueStmt continueStmt : forStmt.getBody().findAll(ContinueStmt.class)) {
+            if (continueStmt.getLabel().isPresent()) {
+                if (continueStmt.getLabel().get().asString().equals(label)) {
+                    return true;
+                }
+                continue;
+            }
+            for (Node current = continueStmt.getParentNode().orElse(null); current != null;
+                 current = current.getParentNode().orElse(null)) {
+                if (current == forStmt) {
+                    return true;
+                }
+                if (current instanceof ForStmt || current instanceof ForEachStmt
+                        || current instanceof WhileStmt || current instanceof DoStmt
+                        || current instanceof LambdaExpr || current instanceof TypeDeclaration<?>
+                        || current instanceof ObjectCreationExpr) {
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when the loop body can change the value of a for-loop bound: it assigns
+     * a variable the bound reads, or mutates a collection whose size the bound reads.
+     */
+    private boolean boundMayChange(Expression bound, Statement body) {
+        for (NameExpr name : bound.findAll(NameExpr.class)) {
+            if (isAssigned(name.getNameAsString(), body)) {
+                return true;
+            }
+        }
+        Set<String> receivers = new HashSet<>();
+        for (MethodCallExpr call : bound.findAll(MethodCallExpr.class)) {
+            call.getScope().ifPresent(scope -> receivers.add(scope.toString()));
+        }
+        if (bound instanceof MethodCallExpr call && call.getScope().isEmpty()) {
+            return true;
+        }
+        for (MethodCallExpr call : body.findAll(MethodCallExpr.class)) {
+            if (call.getScope().isPresent() && receivers.contains(call.getScope().get().toString())
+                    && MUTATORS.contains(call.getNameAsString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private int loopStep(Expression update, String varName) {
@@ -1700,7 +1915,7 @@ public final class KotlinEmitter {
             for (Expression label : entry.getLabels()) {
                 if (label instanceof com.github.javaparser.ast.expr.TypePatternExpr pattern) {
                     patternName = pattern.getNameAsString();
-                    patternType = types.map(pattern.getType()).render();
+                    patternType = types.map(pattern.getType()).asNonNull().render();
                     labels.add("is " + patternType);
                 } else {
                     labels.add(emitExpression(label, null));
@@ -1922,20 +2137,19 @@ public final class KotlinEmitter {
         emitBlockContents(tryStmt.getTryBlock());
         out.dedent();
         for (CatchClause catchClause : tryStmt.getCatchClauses()) {
-            List<String> catchTypes = new ArrayList<>();
+            List<KType> catchTypes = new ArrayList<>();
             if (catchClause.getParameter().getType() instanceof com.github.javaparser.ast.type.UnionType union) {
                 for (Type type : union.getElements()) {
-                    catchTypes.add(types.map(type).render());
+                    catchTypes.add(types.map(type));
                 }
             } else {
-                catchTypes.add(types.map(catchClause.getParameter().getType()).render());
+                catchTypes.add(types.map(catchClause.getParameter().getType()));
             }
-            for (String catchType : catchTypes) {
-                out.line("} catch (" + name(catchClause.getParameter().getNameAsString()) + ": " + catchType + ") {");
+            for (KType catchType : catchTypes) {
+                out.line("} catch (" + name(catchClause.getParameter().getNameAsString()) + ": " + catchType.render() + ") {");
                 out.indent();
                 scope.push();
-                scope.declare(catchClause.getParameter().getNameAsString(),
-                        types.map(catchClause.getParameter().getType()));
+                scope.declare(catchClause.getParameter().getNameAsString(), catchType);
                 emitBlockContents(catchClause.getBody());
                 scope.pop();
                 out.dedent();
@@ -2033,10 +2247,15 @@ public final class KotlinEmitter {
             return "if (" + condition + ") " + thenValue + " else " + elseValue;
         }
         if (expression instanceof CastExpr cast) {
-            KType type = types.map(cast.getType(), !cast.getType().isPrimitiveType());
+            KType type = types.map(cast.getType());
             String value = emitExpression(cast.getExpression(), null);
             KType sourceType = oracle.infer(cast.getExpression());
             if (!cast.getType().isPrimitiveType()) {
+                // References are non-null by default. A Java cast lets null through, so the
+                // nullable form is kept only where the target can hold null.
+                if ((expected != null && expected.isNullable()) || cast.getExpression() instanceof NullLiteralExpr) {
+                    type = type.asNullable();
+                }
                 return value + " as " + type.render();
             }
             if (type.isNumeric() && sourceType.isNumeric()) {
@@ -2046,7 +2265,9 @@ public final class KotlinEmitter {
         }
         if (expression instanceof InstanceOfExpr instanceOf) {
             String negated = "";
-            String value = emitExpression(instanceOf.getExpression(), null) + " is " + types.map(instanceOf.getType()).render();
+            // Java instanceof is false for null, so the Kotlin check must use the non-null type.
+            String value = emitExpression(instanceOf.getExpression(), null) + " is "
+                    + types.map(instanceOf.getType()).asNonNull().render();
             return negated + value;
         }
         if (expression instanceof LambdaExpr lambda) {
@@ -2283,7 +2504,7 @@ public final class KotlinEmitter {
     }
 
     private String emitFieldAccess(FieldAccessExpr field) {
-        String scopeText = emitExpression(field.getScope(), null);
+        String scopeText = receiverText(field.getScope());
         String name = field.getNameAsString();
         KType receiverType = oracle.infer(field.getScope());
 
@@ -2373,8 +2594,24 @@ public final class KotlinEmitter {
 
     private String emitMethodCall(MethodCallExpr call, KType expected) {
         String name = call.getNameAsString();
-        String scopeText = call.getScope().map(value -> emitExpression(value, null)).orElse(null);
+        String scopeText = call.getScope().map(this::receiverText).orElse(null);
         KType receiverType = call.getScope().map(oracle::infer).orElse(null);
+
+        if (isTranslatedStreamCall(call)) {
+            String stream = emitStreamCall(call, scopeText);
+            if (stream != null) {
+                return stream;
+            }
+        }
+        if (target == Target.PUMPKIN && isStreamSource(call)) {
+            diagnostics.warn("J2KT-STREAM-001",
+                    "Java stream pipeline uses a step without a Kotlin sequence equivalent; java.util.stream is not available in Kotlin/Wasm.",
+                    call);
+        }
+        if (target == Target.JVM && scopeText != null && JVM_STREAM_TYPES.contains(scopeText)) {
+            // java.util.stream imports are dropped; re-add the one this untranslated call needs.
+            imports.ref("java.util.stream." + scopeText);
+        }
 
         if (target == Target.PUMPKIN && scopeText != null
                 && (scopeText.equals("commands") || scopeText.endsWith(".commands"))
@@ -2697,9 +2934,145 @@ public final class KotlinEmitter {
         }
 
         if (scopeText == null) {
+            String property = unqualifiedPropertyCall(call, args);
+            if (property != null) {
+                return property;
+            }
             return name(name) + "(" + argsText + ")";
         }
         return scopeText + "." + name(name) + "(" + argsText + ")";
+    }
+
+    // ---------------------------------------------------------------------
+    // Java streams -> Kotlin sequences
+    // ---------------------------------------------------------------------
+
+    /**
+     * True when the call belongs to a stream pipeline whose every step has a
+     * Kotlin sequence equivalent. Pipelines with any other step are left as Java
+     * streams so that a partial translation never mixes the two APIs.
+     */
+    private boolean isTranslatedStreamCall(MethodCallExpr call) {
+        if (!isStreamSource(call) && !isStreamStep(call)) {
+            return false;
+        }
+        MethodCallExpr top = call;
+        while (!STREAM_TERMINAL.contains(top.getNameAsString())
+                && top.getParentNode().orElse(null) instanceof MethodCallExpr parent
+                && parent.getScope().orElse(null) == top
+                && isStreamStep(parent)) {
+            top = parent;
+        }
+        MethodCallExpr current = top;
+        while (true) {
+            if (isStreamSource(current)) {
+                return true;
+            }
+            if (!isStreamStep(current) || !supportedStreamStep(current)
+                    || !(current.getScope().orElse(null) instanceof MethodCallExpr scope)) {
+                return false;
+            }
+            current = scope;
+        }
+    }
+
+    private boolean isStreamStep(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        return call.getScope().isPresent()
+                && (STREAM_INTERMEDIATE.contains(name) || STREAM_TERMINAL.contains(name))
+                && call.getScope().get() instanceof MethodCallExpr scope
+                && (isStreamSource(scope) || (isStreamStep(scope) && !STREAM_TERMINAL.contains(scope.getNameAsString())));
+    }
+
+    private boolean isStreamSource(MethodCallExpr call) {
+        if (call.getScope().isEmpty()) {
+            return false;
+        }
+        String name = call.getNameAsString();
+        Expression scope = call.getScope().get();
+        if (name.equals("stream") && call.getArguments().isEmpty()) {
+            KType receiver = oracle.infer(scope);
+            return receiver.isCollection() && !receiver.javaName().startsWith("java.util.stream.");
+        }
+        String scopeName = scope.toString();
+        return (scopeName.equals("Arrays") && name.equals("stream") && call.getArguments().size() == 1)
+                || (scopeName.equals("Stream") && name.equals("of"));
+    }
+
+    private boolean supportedStreamStep(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        int arity = call.getArguments().size();
+        return switch (name) {
+            case "sorted" -> arity <= 1;
+            case "min", "max" -> arity == 1;
+            case "reduce" -> arity == 1 || arity == 2;
+            case "collect" -> arity == 1 && collectorCall(call.getArgument(0)) != null;
+            default -> true;
+        };
+    }
+
+    /** The Collectors.xxx(...) call passed to collect, when it has a sequence equivalent. */
+    private MethodCallExpr collectorCall(Expression argument) {
+        if (!(argument instanceof MethodCallExpr collector) || collector.getScope().isEmpty()
+                || !Imports.simpleName(collector.getScope().get().toString()).equals("Collectors")) {
+            return null;
+        }
+        return switch (collector.getNameAsString()) {
+            case "toList", "toUnmodifiableList", "toSet", "toUnmodifiableSet" ->
+                    collector.getArguments().isEmpty() ? collector : null;
+            case "joining" -> collector.getArguments().size() <= 3 && collector.getArguments().size() != 2
+                    ? collector : null;
+            default -> null;
+        };
+    }
+
+    private String emitStreamCall(MethodCallExpr call, String receiver) {
+        String name = call.getNameAsString();
+        if (isStreamSource(call)) {
+            if (name.equals("stream") && call.getScope().get().toString().equals("Arrays")) {
+                return emitExpression(call.getArgument(0), null) + ".asSequence()";
+            }
+            if (name.equals("of")) {
+                return "sequenceOf(" + String.join(", ", call.getArguments().stream()
+                        .map(value -> emitExpression(value, null)).toList()) + ")";
+            }
+            return receiver + ".asSequence()";
+        }
+        if (name.equals("collect")) {
+            MethodCallExpr collector = collectorCall(call.getArgument(0));
+            List<String> collectorArgs = collector.getArguments().stream()
+                    .map(value -> emitExpression(value, null)).toList();
+            return switch (collector.getNameAsString()) {
+                case "toList", "toUnmodifiableList" -> receiver + ".toMutableList()";
+                case "toSet", "toUnmodifiableSet" -> receiver + ".toMutableSet()";
+                default -> receiver + ".joinToString(" + (collectorArgs.isEmpty()
+                        ? "\"\"" : String.join(", ", collectorArgs)) + ")";
+            };
+        }
+        List<String> args = call.getArguments().stream().map(value -> emitExpression(value, null)).toList();
+        String joined = String.join(", ", args);
+        return switch (name) {
+            case "map", "filter", "distinct", "flatMap", "forEach" -> receiver + "." + name + "(" + joined + ")";
+            case "mapToInt", "mapToLong", "mapToDouble", "mapToObj" -> receiver + ".map(" + joined + ")";
+            case "boxed" -> receiver;
+            case "peek" -> receiver + ".onEach(" + joined + ")";
+            case "sorted" -> args.isEmpty() ? receiver + ".sorted()" : receiver + ".sortedWith(" + joined + ")";
+            case "limit" -> receiver + ".take((" + joined + ").toInt())";
+            case "skip" -> receiver + ".drop((" + joined + ").toInt())";
+            case "anyMatch" -> receiver + ".any(" + joined + ")";
+            case "allMatch" -> receiver + ".all(" + joined + ")";
+            case "noneMatch" -> receiver + ".none(" + joined + ")";
+            case "count" -> receiver + ".count().toLong()";
+            case "sum" -> receiver + ".sum()";
+            case "findFirst", "findAny" -> receiver + ".firstOrNull()";
+            case "toList" -> receiver + ".toMutableList()";
+            case "min" -> receiver + ".minWithOrNull(" + joined + ")";
+            case "max" -> receiver + ".maxWithOrNull(" + joined + ")";
+            case "reduce" -> args.size() == 2
+                    ? receiver + ".fold(" + joined + ")"
+                    : receiver + ".reduceOrNull(" + joined + ")";
+            default -> null;
+        };
     }
 
     private String mapStringStatic(String name, List<String> args) {
@@ -2758,8 +3131,16 @@ public final class KotlinEmitter {
             case "addAll" -> receiver + ".addAll(" + String.join(", ", args) + ")";
             case "contains" -> receiver + ".contains(" + String.join(", ", args) + ")";
             case "remove" -> {
-                if (args.size() == 1 && isIntExpression(call.getArgument(0))) {
-                    yield receiver + ".removeAt(" + args.get(0) + ")";
+                if (args.size() == 1 && receiverType != null && !receiverType.isMap()
+                        && isIndexArgument(call.getArgument(0))) {
+                    KType indexType = oracle.infer(call.getArgument(0));
+                    String index = args.get(0);
+                    if (indexType.category() == KType.Category.CHAR) {
+                        index = "(" + index + ").code";
+                    } else if (!"Int".equals(indexType.base())) {
+                        index = "(" + index + ").toInt()";
+                    }
+                    yield receiver + ".removeAt(" + index + ")";
                 }
                 yield receiver + ".remove(" + String.join(", ", args) + ")";
             }
@@ -3379,9 +3760,40 @@ public final class KotlinEmitter {
         return null;
     }
 
-    private boolean isIntExpression(Expression expression) {
-        KType type = oracle.infer(expression);
-        return "Int".equals(type.base()) && !type.isNullable();
+    /**
+     * True when Java overload resolution picks List.remove(int index): the argument
+     * has a primitive int-compatible static type. Integer.valueOf(...), boxed
+     * variables and casts to Integer select remove(Object) instead.
+     */
+    private boolean isIndexArgument(Expression expression) {
+        Expression inner = expression;
+        while (inner instanceof EnclosedExpr enclosed) {
+            inner = enclosed.getInner();
+        }
+        if (oracle.enabled()) {
+            try {
+                var resolved = inner.calculateResolvedType();
+                if (resolved.isPrimitive()) {
+                    String primitive = resolved.describe();
+                    return primitive.equals("int") || primitive.equals("short")
+                            || primitive.equals("byte") || primitive.equals("char");
+                }
+                return false;
+            } catch (Throwable unresolved) {
+                // Fall back to local inference below.
+            }
+        }
+        if (inner instanceof MethodCallExpr call && call.getNameAsString().equals("valueOf")
+                && call.getScope().map(scope -> BOXED_SIMPLE_NAMES.contains(Imports.simpleName(scope.toString())))
+                .orElse(false)) {
+            return false;
+        }
+        if (inner instanceof CastExpr cast) {
+            return cast.getType().isPrimitiveType();
+        }
+        KType type = oracle.infer(inner);
+        return ("Int".equals(type.base()) || "Short".equals(type.base()) || "Byte".equals(type.base())
+                || type.category() == KType.Category.CHAR) && !type.isNullable();
     }
 
     private String mapMathCall(String name, List<String> args, MethodCallExpr call) {
@@ -3512,6 +3924,17 @@ public final class KotlinEmitter {
             return null;
         }
         Expression receiver = call.getScope().orElseThrow();
+        Optional<MethodDeclaration> source = sourceMethod(call, receiverType);
+        if (source.isPresent()) {
+            // The callee is translated too: use property syntax only if its declaration
+            // was folded into a property, otherwise the Kotlin member is still a function.
+            Optional<JavaFacts.Property> property = facts.propertyFor(source.get());
+            if (property.isEmpty()) {
+                return null;
+            }
+            String access = receiverText(receiver) + "." + name(property.get().name());
+            return args.isEmpty() ? access : access + " = " + args.get(0);
+        }
         if (receiverType != null && "plugin.PluginMetadata".equals(receiverType.javaName())
                 && name.equals("getName") && args.isEmpty()) {
             return emitExpression(receiver, null) + ".name";
@@ -3548,6 +3971,134 @@ public final class KotlinEmitter {
             return emitExpression(receiver, null) + "." + name(property) + " = " + args.get(0);
         }
         return null;
+    }
+
+    /**
+     * Renders the receiver of a member access. A call to a translated method that
+     * can return null gets {@code !!}, which keeps Java's NullPointerException
+     * behaviour and lets the access compile.
+     */
+    private String receiverText(Expression receiver) {
+        String text = emitExpression(receiver, null);
+        if (receiver instanceof MethodCallExpr call && callReturnsNull(call)) {
+            return text + "!!";
+        }
+        return text;
+    }
+
+    private boolean callReturnsNull(MethodCallExpr call) {
+        if (oracle.returnsNull(call)) {
+            return true;
+        }
+        KType receiverType = call.getScope().map(oracle::infer).orElse(null);
+        return sourceMethod(call, receiverType)
+                .map(method -> !hasAnnotation(method, "Override") && JavaFacts.returnsNull(method))
+                .orElse(false);
+    }
+
+    /** getX()/setX(v) called without a receiver on a getter or setter that became a property. */
+    private String unqualifiedPropertyCall(MethodCallExpr call, List<String> args) {
+        if (!options.convertProperties()) {
+            return null;
+        }
+        Optional<MethodDeclaration> source = sourceMethod(call, null);
+        Optional<JavaFacts.Property> property = source.flatMap(facts::propertyFor);
+        if (property.isEmpty()) {
+            return null;
+        }
+        String propertyName = property.get().name();
+        Node owner = source.get().getParentNode().orElse(null);
+        String access;
+        if (owner != null && owner != enclosingType(call)) {
+            // Called from an inner, local or anonymous class: address the outer instance.
+            access = "this@" + name(((TypeDeclaration<?>) owner).getNameAsString()) + "." + name(propertyName);
+        } else if (scope.isLocal(propertyName)) {
+            access = "this." + name(propertyName);
+        } else {
+            access = name(propertyName);
+        }
+        return args.isEmpty() ? access : access + " = " + args.get(0);
+    }
+
+    private Node enclosingType(Node node) {
+        for (Node current = node.getParentNode().orElse(null); current != null;
+             current = current.getParentNode().orElse(null)) {
+            if (current instanceof TypeDeclaration<?>
+                    || current instanceof ObjectCreationExpr creation && creation.getAnonymousClassBody().isPresent()) {
+                return current;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The translated declaration a call targets. Uses the symbol solver when it is
+     * available and otherwise looks the method up in this compilation unit.
+     */
+    private Optional<MethodDeclaration> sourceMethod(MethodCallExpr call, KType receiverType) {
+        Optional<MethodDeclaration> resolved = oracle.sourceMethod(call);
+        if (resolved.isPresent() || unit == null) {
+            return resolved;
+        }
+        String name = call.getNameAsString();
+        int arity = call.getArguments().size();
+        if (call.getScope().isEmpty() || call.getScope().get().isThisExpr()) {
+            for (Node current = call.getParentNode().orElse(null); current != null;
+                 current = current.getParentNode().orElse(null)) {
+                if (current instanceof TypeDeclaration<?> type) {
+                    Optional<MethodDeclaration> method = sourceMethodIn(type, name, arity, 0);
+                    if (method.isPresent() || call.getScope().isPresent()) {
+                        return method;
+                    }
+                }
+            }
+            return Optional.empty();
+        }
+        if (receiverType == null || receiverType.isUnknown()) {
+            return Optional.empty();
+        }
+        TypeDeclaration<?> type = sourceType(receiverType.javaName());
+        return type == null ? Optional.empty() : sourceMethodIn(type, name, arity, 0);
+    }
+
+    private Optional<MethodDeclaration> sourceMethodIn(TypeDeclaration<?> type, String name, int arity, int depth) {
+        List<MethodDeclaration> candidates = type.getMethodsByName(name).stream()
+                .filter(method -> method.getParameters().size() == arity)
+                .toList();
+        if (candidates.size() == 1) {
+            return Optional.of(candidates.get(0));
+        }
+        if (!candidates.isEmpty() || depth > 8
+                || !(type instanceof ClassOrInterfaceDeclaration declaration)) {
+            return Optional.empty();
+        }
+        for (ClassOrInterfaceType extended : declaration.getExtendedTypes()) {
+            TypeDeclaration<?> parent = sourceType(extended.getNameAsString());
+            if (parent != null) {
+                return sourceMethodIn(parent, name, arity, depth + 1);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** A type declared in this compilation unit, by qualified or simple name. */
+    private TypeDeclaration<?> sourceType(String javaName) {
+        if (unit == null || javaName == null || javaName.isBlank()) {
+            return null;
+        }
+        String raw = javaName.contains("<") ? javaName.substring(0, javaName.indexOf('<')) : javaName;
+        TypeDeclaration<?> bySimpleName = null;
+        int simpleMatches = 0;
+        for (TypeDeclaration<?> type : unit.findAll(TypeDeclaration.class)) {
+            if (type.getFullyQualifiedName().map(raw::equals).orElse(false)) {
+                return type;
+            }
+            if (type.getNameAsString().equals(Imports.simpleName(raw))) {
+                bySimpleName = type;
+                simpleMatches++;
+            }
+        }
+        return simpleMatches == 1 && !raw.contains(".") ? bySimpleName : null;
     }
 
     private String propertyName(String suffix) {
@@ -3888,6 +4439,12 @@ public final class KotlinEmitter {
             return maybeParen(left, binary.getLeft(), 8) + " " + op + " " + maybeParen(right, binary.getRight(), 8);
         }
 
+        if (operator == BinaryExpr.Operator.PLUS && rightType.isString()
+                && !leftType.isString() && !leftType.isUnknown()) {
+            // Java converts the left operand of `count + " items"` to a String; Kotlin only
+            // defines String.plus, so the conversion must be explicit.
+            left = maybeParen(left, binary.getLeft(), 15) + ".toString()";
+        }
         if (operator == BinaryExpr.Operator.PLUS
                 && !(leftType.isString() || rightType.isString())) {
             left = coerceNumericOperand(left, leftType, resultType);
@@ -3895,6 +4452,11 @@ public final class KotlinEmitter {
         } else if (isNumericOperator(operator)) {
             left = coerceNumericOperand(left, leftType, resultType);
             right = coerceNumericOperand(right, rightType, resultType);
+        } else if (isRelationalOperator(operator)) {
+            // Java unboxes Integer and friends for <, >, <= and >=; Kotlin has no
+            // comparison operator on nullable numbers.
+            left = unboxOperand(left, leftType, binary.getLeft());
+            right = unboxOperand(right, rightType, binary.getRight());
         }
 
         if (isBitwiseOperator(operator)) {
@@ -3967,6 +4529,22 @@ public final class KotlinEmitter {
             return types.numericConversion("(" + value + ")", target);
         }
         return value;
+    }
+
+    private boolean isRelationalOperator(BinaryExpr.Operator operator) {
+        return switch (operator) {
+            case LESS, LESS_EQUALS, GREATER, GREATER_EQUALS -> true;
+            default -> false;
+        };
+    }
+
+    private String unboxOperand(String rendered, KType type, Expression operand) {
+        boolean boxed = type != null && !type.isUnknown() && type.isNullable()
+                && (type.isNumeric() || type.category() == KType.Category.CHAR);
+        boolean primary = operand instanceof MethodCallExpr || operand instanceof NameExpr
+                || operand instanceof FieldAccessExpr || operand instanceof ArrayAccessExpr
+                || operand instanceof EnclosedExpr;
+        return boxed && primary ? rendered + "!!" : rendered;
     }
 
     private boolean isNumericOperator(BinaryExpr.Operator operator) {
@@ -4115,7 +4693,39 @@ public final class KotlinEmitter {
         } else if (identifier.equals("toLowerCase")) {
             identifier = "lowercase";
         }
+        Optional<JavaFacts.Property> property = referencedProperty(reference);
+        if (property.isPresent()) {
+            // Probe::getName -> Probe::name (a KProperty1 is also a function (Probe) -> String).
+            return scope + "::" + name(property.get().name());
+        }
         return scope + "::" + name(identifier);
+    }
+
+    private Optional<JavaFacts.Property> referencedProperty(MethodReferenceExpr reference) {
+        if (!options.convertProperties() || !reference.getIdentifier().startsWith("get")) {
+            return Optional.empty();
+        }
+        Optional<MethodDeclaration> method = Optional.empty();
+        if (oracle.enabled()) {
+            try {
+                method = reference.resolve().toAst(MethodDeclaration.class);
+            } catch (Throwable unresolved) {
+                // Fall back to the declarations of this file.
+            }
+        }
+        if (method.isEmpty()) {
+            TypeDeclaration<?> type = null;
+            if (reference.getScope() instanceof com.github.javaparser.ast.expr.TypeExpr typeExpr) {
+                type = sourceType(typeExpr.getType().asString());
+            } else if (reference.getScope().isThisExpr() && enclosingType(reference) instanceof TypeDeclaration<?> owner) {
+                type = owner;
+            }
+            if (type != null) {
+                method = sourceMethodIn(type, reference.getIdentifier(), 0, 0);
+            }
+        }
+        return method.flatMap(facts::propertyFor)
+                .filter(property -> property.getter().getNameAsString().equals(reference.getIdentifier()));
     }
 
     private String emitSwitchExpression(SwitchExpr switchExpr) {
@@ -4130,7 +4740,7 @@ public final class KotlinEmitter {
             for (Expression label : entry.getLabels()) {
                 if (label instanceof com.github.javaparser.ast.expr.TypePatternExpr pattern) {
                     patternName = pattern.getNameAsString();
-                    patternType = types.map(pattern.getType()).render();
+                    patternType = types.map(pattern.getType()).asNonNull().render();
                     hasPattern = true;
                     labels.add("is " + patternType);
                 } else {
@@ -4205,7 +4815,7 @@ public final class KotlinEmitter {
         if (to.category() == KType.Category.CHAR && from.category() == KType.Category.NUMBER) {
             return "(" + expression + ").toChar()";
         }
-        if (!to.isNullable() && from.isNullable() && !to.isUnit()) {
+        if (!to.isNullable() && from.isNullable() && !to.isUnit() && !expression.equals("null")) {
             return expression + "!!";
         }
         return expression;

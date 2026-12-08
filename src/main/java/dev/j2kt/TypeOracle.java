@@ -46,6 +46,7 @@ public final class TypeOracle {
     private final Diagnostics diagnostics;
     private final boolean enabled;
     private final Map<Expression, KType> resolvedCache = new IdentityHashMap<>();
+    private final Map<MethodCallExpr, Boolean> nullableReturns = new IdentityHashMap<>();
     private KType thisType = KType.unknown("this");
 
     public TypeOracle(TypeMapper types, Scope scope, Diagnostics diagnostics, boolean enabled) {
@@ -100,8 +101,9 @@ public final class TypeOracle {
             return types.map(creation.getType());
         }
         if (expression instanceof CastExpr cast) {
+            // Matches the emitter: a reference cast is non-null unless it casts null itself.
             Type type = cast.getType();
-            boolean nullable = !type.isPrimitiveType() && !type.isVoidType();
+            boolean nullable = cast.getExpression() instanceof com.github.javaparser.ast.expr.NullLiteralExpr;
             return types.map(type, nullable);
         }
         if (expression instanceof ArrayCreationExpr arrayCreation) {
@@ -366,7 +368,7 @@ public final class TypeOracle {
 
         KType resolved = resolve(call);
         if (!resolved.isUnknown()) {
-            return resolved;
+            return returnsNull(call) ? resolved.asNullable() : resolved;
         }
         if (scope != null) {
             KType method = scope.methodReturn(name);
@@ -517,6 +519,34 @@ public final class TypeOracle {
             KType unknown = KType.unknown(expression.toString()).asNullable();
             resolvedCache.put(expression, unknown);
             return unknown;
+        }
+    }
+
+    /**
+     * True when the call resolves to a method in the translated sources that the
+     * emitter gives a nullable return type (see {@link JavaFacts#returnsNull}).
+     */
+    public boolean returnsNull(MethodCallExpr call) {
+        Boolean cached = nullableReturns.get(call);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result = sourceMethod(call)
+                .map(method -> method.getAnnotationByName("Override").isEmpty() && JavaFacts.returnsNull(method))
+                .orElse(false);
+        nullableReturns.put(call, result);
+        return result;
+    }
+
+    /** The source declaration a call resolves to, when it is part of the translated sources. */
+    public java.util.Optional<com.github.javaparser.ast.body.MethodDeclaration> sourceMethod(MethodCallExpr call) {
+        if (!enabled) {
+            return java.util.Optional.empty();
+        }
+        try {
+            return call.resolve().toAst(com.github.javaparser.ast.body.MethodDeclaration.class);
+        } catch (Throwable failure) {
+            return java.util.Optional.empty();
         }
     }
 

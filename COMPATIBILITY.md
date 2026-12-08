@@ -4,7 +4,7 @@
 
 | Component | Version |
 |---|---|
-| J2KT Pumpkin | 0.1.5 |
+| J2KT Pumpkin | 0.1.6 |
 | Pumpkin Stub | 0.2.0 |
 | Pumpkin Kotlin/Wasm API | 0.1.2 |
 | Pumpkin plugin WIT | `pumpkin:plugin@0.1.0` (synchronous ABI) |
@@ -50,4 +50,6 @@ tpsbar-java:command.toggle
 ## Known translator constraints
 
 - A Java utility class with only a private no-argument constructor currently produces an ambiguous Kotlin constructor. Use an abstract utility class or a public constructor.
-- A private final field promoted to a Kotlin constructor property is not accessible through a getter from another generated class. Keep small internal data holders package-private or expose fields explicitly.
+- Trivial getters and setters are folded into Kotlin properties that take the getter's visibility. A field with a getter but no matching setter keeps a restricted setter (`private set`), so it is declared in the class body instead of the primary constructor.
+- A getter whose body is more than `return field;`, or that overrides or is overridden by another method, keeps its function form, and callers keep calling `getX()`. A subclass in another file that overrides a folded getter is not detected; the override must be adjusted by hand.
+- Resolving which accessors became properties in another file requires the symbol solver (enabled by default). With `--no-symbols`, calls into other files fall back to the `getX()` → `x` naming convention.

@@ -127,10 +127,14 @@ public final class TypeMapper {
             return KType.simple(parameter.getNameAsString(), parameter.getNameAsString(), KType.Category.OBJECT)
                     .withNullable(nullableHint);
         }
-        if (type instanceof UnionType || type instanceof IntersectionType) {
-            diagnostics.warn("J2KT-TYPE-001", "Union/intersection type has no direct Kotlin equivalent; using its first bound.", type);
-            String first = type.asString().split("[|&]")[0].trim();
-            return mapName(first, List.of(), type).withNullable(nullableHint);
+        if (type instanceof UnionType union) {
+            // Multi-catch is split into one catch per alternative by the emitter; elsewhere
+            // the union is typed as its first alternative.
+            return map(union.getElements().get(0), nullableHint);
+        }
+        if (type instanceof IntersectionType intersection) {
+            diagnostics.warn("J2KT-TYPE-001", "Intersection type has no direct Kotlin equivalent; using its first bound.", type);
+            return map(intersection.getElements().get(0), nullableHint);
         }
         if (type.isVarType()) {
             return KType.unknown("var").asNullable();

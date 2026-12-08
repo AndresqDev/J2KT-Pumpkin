@@ -1,6 +1,7 @@
 package dev.j2kt;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -76,6 +77,49 @@ class TranslatorTest {
         assertFalse(result.diagnostics().hasErrors(), () -> formatDiagnostics(result.diagnostics()));
         assertTrue(result.kotlin().contains("fun answer(): Int"));
         assertTrue(result.kotlin().contains("return 40 + 2"));
+    }
+
+    @Test
+    void foldedAccessorsStayReachableFromOtherFiles(@TempDir Path root) throws IOException {
+        Path pkg = Files.createDirectories(root.resolve("demo"));
+        Path person = pkg.resolve("Person.java");
+        Path caller = pkg.resolve("Caller.java");
+        Files.writeString(person, """
+                package demo;
+                public class Person {
+                    private String name;
+                    private final int age;
+                    public Person(String name, int age) { this.name = name; this.age = age; }
+                    public String getName() { return name; }
+                    public void setName(String name) { this.name = name; }
+                    public int getAge() { return age; }
+                    public String getFull() { return name + age; }
+                    public static Person lookup(String key) { return key.isEmpty() ? null : new Person(key, 1); }
+                }
+                """);
+        Files.writeString(caller, """
+                package demo;
+                import java.util.function.Function;
+                public class Caller {
+                    static String run(Person p) {
+                        Function<Person, String> f = Person::getName;
+                        p.setName("x");
+                        return f.apply(p) + p.getName() + p.getAge() + p.getFull() + Person.lookup("k").getName();
+                    }
+                }
+                """);
+        TranslateOptions options = TranslateOptions.defaults().withTarget(Target.JVM).withSourceRoot(root);
+
+        String personKotlin = new Translator().translate(person, options).kotlin();
+        assertTrue(personKotlin.contains("open class Person(var name: String, val age: Int)"), personKotlin);
+        assertFalse(personKotlin.contains("fun getName"), personKotlin);
+        assertTrue(personKotlin.contains("fun getFull(): String"), personKotlin);
+        assertTrue(personKotlin.contains("fun lookup(key: String): Person?"), personKotlin);
+
+        String callerKotlin = new Translator().translate(caller, options).kotlin();
+        assertTrue(callerKotlin.contains("= Person::name"), callerKotlin);
+        assertTrue(callerKotlin.contains("p.name = \"x\""), callerKotlin);
+        assertTrue(callerKotlin.contains("p.name + p.age + p.getFull() + Person.lookup(\"k\")!!.name"), callerKotlin);
     }
 
     private static TranslateOptions readOptions(Path directory) throws IOException {
