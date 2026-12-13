@@ -1,6 +1,7 @@
 package example
 
 import plugin.PluginContext
+import plugin.PluginEvent
 import plugin.PluginMetadata
 import plugin.PumpkinCompatPlugin
 import pumpkin.Event
@@ -22,15 +23,15 @@ open class ExamplePlugin : PumpkinCompatPlugin() {
 
     override fun onLoad(context: PluginContext): Result<Unit> = runCatching {
         Logging.log(Logging.Level.INFO, "Loading example plugin")
-        events.listen(context, Event.EventType.PLAYER_JOIN_EVENT, Event.EventPriority.NORMAL, true, j2ktLambda1@ { server, event ->
-            if (event is Event.Event.PlayerJoinEvent) {
-                val player: Player = event.value.player
+        events.listen(context, Event.EventType.PLAYER_JOIN, Event.EventPriority.NORMAL, true, j2ktLambda1@ { server, event ->
+            if (event is PluginEvent.PlayerJoinEvent) {
+                val player: Player = event.player
                 player.sendSystemMessage(TextComponent.text("Welcome, " + player.getName()), false)
             }
             return@j2ktLambda1 event
         })
         tasks.afterTicks((20).toULong(), j2ktLambda2@ { server ->
-            server.broadcast(TextComponent.text("20 ticks later").getText())
+            server.broadcastMessage(TextComponent.text("20 ticks later"), TextComponent.text(""))
         })
         return@runCatching Unit
     }

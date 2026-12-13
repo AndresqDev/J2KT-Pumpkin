@@ -594,10 +594,15 @@ public final class TypeMapper {
             case "Inventory" -> "pumpkin.Inventory.Inventory";
             case "PlayerInventory" -> "pumpkin.Inventory.PlayerInventory";
             case "Logging" -> "pumpkin.Logging";
-            case "Event" -> "pumpkin.Event";
+            case "Event" -> "plugin.PluginEvent";
             case "EventType" -> "pumpkin.Event.EventType";
             case "EventPriority" -> "pumpkin.Event.EventPriority";
             case "EventSubscription" -> "plugin.EventSubscription";
+            case "RawPacket" -> "pumpkin.Event.RawPacket";
+            case "JavaMinecraftVersion" -> "pumpkin.Player.JavaMinecraftVersion";
+            case "BedrockMinecraftVersion" -> "pumpkin.Player.BedrockMinecraftVersion";
+            case "JavaConnectionState" -> "pumpkin.Event.JavaConnectionState";
+            case "TargetReason" -> "pumpkin.Event.TargetReason";
             case "PermissionDefault" -> "pumpkin.Permission.PermissionDefault";
             case "Particles" -> "pumpkin.Particles";
             case "Particle" -> "pumpkin.Particles.Particle";
@@ -608,21 +613,20 @@ public final class TypeMapper {
             default -> null;
         };
         if (fq == null && name.startsWith("pumpkin.Event.")) {
-            fq = simple.endsWith("EventData")
-                    ? name
-                    : "pumpkin.Event.Event." + simple;
-        }
-        if (fq == null && Set.of("PlayerJoinEvent", "PlayerLeaveEvent", "PlayerChatEvent",
-                "PlayerMoveEvent", "BlockBreakEvent", "BlockPlaceEvent", "PlayerDeathEvent",
-                "EntityDamageEvent").contains(simple)) {
-            fq = "pumpkin.Event.Event." + simple;
+            if (simple.endsWith("EventData")) {
+                fq = "pumpkin.Event." + simple.substring(0, simple.length() - "Data".length());
+            } else if (simple.equals("RawPacket")) {
+                fq = "pumpkin.Event.RawPacket";
+            } else {
+                fq = "plugin.PluginEvent." + simple;
+            }
         }
         if (fq == null) {
             return null;
         }
-        if (fq.equals("pumpkin.Event")) {
-            String eventClass = imports.ref("pumpkin.Event");
-            return KType.simple(eventClass + ".Event", "pumpkin.Event.Event", KType.Category.OBJECT);
+        if (fq.equals("plugin.PluginEvent")) {
+            String eventClass = imports.ref("plugin.PluginEvent");
+            return KType.simple(eventClass, fq, KType.Category.OBJECT);
         }
         if (fq.equals("pumpkin.Event.EventType")) {
             String eventClass = imports.ref("pumpkin.Event");
@@ -632,9 +636,13 @@ public final class TypeMapper {
             String eventClass = imports.ref("pumpkin.Event");
             return KType.simple(eventClass + ".EventPriority", fq, KType.Category.OBJECT);
         }
-        if (fq.startsWith("pumpkin.Event.Event.")) {
+        if (fq.startsWith("plugin.PluginEvent.")) {
+            String eventClass = imports.ref("plugin.PluginEvent");
+            return KType.simple(eventClass + "." + Imports.simpleName(fq), fq, KType.Category.OBJECT);
+        }
+        if (fq.startsWith("pumpkin.Event.") && !fq.equals("pumpkin.Event")) {
             String eventClass = imports.ref("pumpkin.Event");
-            return KType.simple(eventClass + ".Event." + Imports.simpleName(fq), fq, KType.Category.OBJECT);
+            return KType.simple(eventClass + "." + Imports.simpleName(fq), fq, KType.Category.OBJECT);
         }
         if (fq.equals("pumpkin.Permission.PermissionDefault")) {
             String permissionClass = imports.ref("pumpkin.Permission");

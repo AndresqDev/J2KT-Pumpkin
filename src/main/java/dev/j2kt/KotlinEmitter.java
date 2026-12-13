@@ -2303,7 +2303,7 @@ public final class KotlinEmitter {
     }
 
     private KType eventType() {
-        return KType.simple("Event", "pumpkin.Event.Event", KType.Category.OBJECT);
+        return KType.simple("PluginEvent", "plugin.PluginEvent", KType.Category.OBJECT);
     }
 
     private String emitCommandRegisterCall(MethodCallExpr call) {
@@ -2490,7 +2490,7 @@ public final class KotlinEmitter {
             case "Inventory" -> imports.ref("pumpkin.Inventory.Inventory");
             case "PlayerInventory" -> imports.ref("pumpkin.Inventory.PlayerInventory");
             case "Logging" -> imports.ref("pumpkin.Logging");
-            case "Event" -> imports.ref("pumpkin.Event");
+            case "Event" -> imports.ref("plugin.PluginEvent");
             case "EventType" -> imports.ref("pumpkin.Event") + ".EventType";
             case "EventPriority" -> imports.ref("pumpkin.Event") + ".EventPriority";
             case "PermissionDefault" -> imports.ref("pumpkin.Permission") + ".PermissionDefault";
@@ -2543,6 +2543,12 @@ public final class KotlinEmitter {
 
         if (receiverType.isArray() && name.equals("length")) {
             return scopeText + ".size";
+        }
+        if (target == Target.PUMPKIN && name.endsWith("_EVENT")
+                && (scopeText.endsWith("EventType")
+                || (receiverType != null && (receiverType.javaName().equals("pumpkin.EventType")
+                || receiverType.javaName().equals("pumpkin.Event.EventType"))))) {
+            return scopeText + "." + name.substring(0, name.length() - "_EVENT".length());
         }
         if (target == Target.PUMPKIN && scopeText.endsWith("PermissionDefault")) {
             return switch (name) {
@@ -3457,12 +3463,13 @@ public final class KotlinEmitter {
 
         if (javaName.startsWith("pumpkin.Server.Server")) {
             switch (name) {
-                case "broadcastMessage" -> {
+                case "broadcastMessage", "broadcast" -> {
                     if (args.size() == 1) {
+                        String text = imports.ref("pumpkin.Text.TextComponent");
                         String message = oracle.infer(call.getArgument(0)).isString()
-                                ? args.get(0)
-                                : args.get(0) + ".getText()";
-                        return scopeText + ".broadcast(" + message + ")";
+                                ? text + ".text(" + args.get(0) + ")"
+                                : args.get(0);
+                        return scopeText + ".broadcastMessage(" + message + ", " + text + ".text(\"\"))";
                     }
                 }
                 case "getPlayer" -> {
@@ -3490,22 +3497,39 @@ public final class KotlinEmitter {
             }
         }
 
-        if (javaName.startsWith("pumpkin.Event.Event.")) {
-            if (name.equals("getValue") && args.isEmpty()) {
-                return scopeText + ".value";
+        if (javaName.startsWith("pumpkin.Event.") && javaName.endsWith("EventData")) {
+            // v0.1 source compatibility: player-command-send used one command
+            // string; v0.2 exposes the complete command list.
+            if (javaName.equals("pumpkin.Event.PlayerCommandSendEventData")) {
+                if (name.equals("getCommand") && args.isEmpty()) {
+                    return "(" + scopeText + ".commands.firstOrNull() ?: \"\")";
+                }
+                if (name.equals("setCommand") && args.size() == 1) {
+                    return scopeText + ".commands = listOf(" + args.get(0) + ")";
+                }
             }
             if (args.isEmpty() && name.startsWith("get") && name.length() > 3) {
-                return scopeText + ".value." + propertyName(name.substring(3));
+                return scopeText + "." + propertyName(name.substring(3));
             }
             if (args.isEmpty() && name.startsWith("is") && name.length() > 2) {
-                return scopeText + ".value." + propertyName(name.substring(2));
+                return scopeText + "." + propertyName(name.substring(2));
             }
             if (args.size() == 1 && name.startsWith("set") && name.length() > 3) {
-                return scopeText + ".value." + propertyName(name.substring(3)) + " = " + args.get(0);
+                return scopeText + "." + propertyName(name.substring(3)) + " = " + args.get(0);
             }
         }
 
-        if (javaName.startsWith("pumpkin.Event.") && javaName.endsWith("EventData")) {
+        if (javaName.startsWith("pumpkin.Event.") || javaName.equals("pumpkin.Event")
+                || javaName.startsWith("plugin.PluginEvent")) {
+            if (name.equals("getValue") && args.isEmpty()) {
+                return scopeText + ".value";
+            }
+            if (name.equals("isCancelled") && args.isEmpty()) {
+                return scopeText + ".isCancelled";
+            }
+            if (name.equals("setCancelled") && args.size() == 1) {
+                return scopeText + ".isCancelled = " + args.get(0);
+            }
             if (args.isEmpty() && name.startsWith("get") && name.length() > 3) {
                 return scopeText + "." + propertyName(name.substring(3));
             }

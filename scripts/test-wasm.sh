@@ -3,13 +3,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-API_VERSION="${PUMPKIN_API_VERSION:-0.1.2}"
+API_VERSION="${PUMPKIN_API_VERSION:-0.2.0}"
 export PUMPKIN_API_VERSION="$API_VERSION"
-API_DIR="${PUMPKIN_API_KT_DIR:-/tmp/opencode/pumpkin-api-kt}"
+API_DIR="${PUMPKIN_API_KT_DIR:-$PWD/pumpkin-api}"
 VERSION="$(sed -n 's/^version = '\''\(.*\)'\''/\1/p' build.gradle | head -n 1)"
 TRANSLATOR_JAR="build/libs/j2kt-pumpkin-${VERSION}-all.jar"
 
-echo "==> Pumpkin API version: $API_VERSION (latest tagged dev release at the time of writing)"
+echo "==> Pumpkin API version: $API_VERSION (vendored WIT v0.2 / Kotlin 2.5.0)"
 
 if [[ ! -d "$HOME/.m2/repository/org/pumpkinmc/pumpkin-api-kt/$API_VERSION" ]]; then
   if [[ -x "$API_DIR/gradlew" ]]; then

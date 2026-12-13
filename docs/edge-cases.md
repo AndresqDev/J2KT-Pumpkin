@@ -66,7 +66,7 @@ Raw command arguments are supported through the Pumpkin Abs greedy-argument adap
 
 ## Pumpkin events and tasks
 
-All 273 event variants are generated in the stub. Event registration and dispatch use `PumpkinCompatPlugin`. Delayed tasks map to the generated `tasks` API. Repeating tasks use `pumpkin-compat`.
+All 285 v0.2 event variants are generated in the stub. Event registration and dispatch use `PumpkinCompatPlugin`; the v0.2 `event` resource is decoded into a Java-compatible wrapper, mutable records are written back only for blocking handlers, and owned record resources are closed otherwise. Delayed tasks map to the generated `tasks` API. Repeating tasks use `pumpkin-compat`.
 
 ## Resource ownership
 
@@ -74,7 +74,11 @@ Generated Kotlin/Wasm wrappers consume resource handles passed to methods. Do no
 
 ## Async WIT
 
-`pumpkin:plugin@0.2.0` uses an async ABI. The Kotlin binding generator currently fails on async exports. J2KT targets the synchronous `pumpkin:plugin@0.1.0` ABI only.
+`pumpkin:plugin@0.2.0` uses an async ABI. The vendored Kotlin bindings use the async `wit-bindgen` backend. Host imports are exposed to translated Java as synchronous methods that use `AsyncSupport.blockOn` internally; plugin exports remain async. Synchronous canonical lowering of async imports is intentionally not used because it deadlocks in Pumpkin 0.3.0.
+
+## WASI
+
+The component pipeline uses a small preview1 shim because stock Kotlin/Wasm targets WASI preview1 and Pumpkin 0.3.0 hosts plugins with WASI preview3. The shim discards stdout/stderr, synthesizes clock/random values, and denies filesystem/socket access. This is sufficient for the Java stub surface, which has no file/time APIs. A native Kotlin p3 bridge is the next milestone.
 
 ## World generation
 

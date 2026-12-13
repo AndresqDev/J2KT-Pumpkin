@@ -1,8 +1,8 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 
 plugins {
-    kotlin("multiplatform") version "2.4.0"
-    id("org.pumpkinmc.plugin") version "0.1.2"
+    kotlin("multiplatform") version "2.5.0"
+    id("org.pumpkinmc.plugin") version "0.2.0"
 }
 
 kotlin {
@@ -21,6 +21,6 @@ kotlin {
 }
 
 pumpkin {
-    apiVersion.set(providers.environmentVariable("PUMPKIN_API_VERSION").orElse("0.1.2"))
+    apiVersion.set(providers.environmentVariable("PUMPKIN_API_VERSION").orElse("0.2.0"))
     pluginClass.set("example.packets.PacketUseCasePlugin")
 }

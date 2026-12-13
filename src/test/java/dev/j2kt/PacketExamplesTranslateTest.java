@@ -49,6 +49,6 @@ class PacketExamplesTranslateTest {
         assertTrue(generated.contains("BedrockPackets.ClientboundPacket.CSetTime"));
         assertTrue(generated.contains("BedrockPackets.ClientboundPacket.CModalFormRequest"));
         assertTrue(generated.contains("BedrockPackets.ClientboundPacket.Unknown"));
-        assertTrue(generated.contains("Event.Event.PlayerCustomPayloadEvent"));
+        assertTrue(generated.contains("PluginEvent.PlayerCustomPayloadEvent"));
     }
 }

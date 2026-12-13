@@ -1,6 +1,7 @@
 package example
 
 import plugin.PluginContext
+import plugin.PluginEvent
 import plugin.PluginMetadata
 import plugin.PumpkinCompatPlugin
 import pumpkin.*
@@ -14,9 +15,9 @@ open class DeathPlugin : PumpkinCompatPlugin() {
     }
 
     override fun onLoad(context: PluginContext): Result<Unit> = runCatching {
-        events.listen(context, Event.EventType.PLAYER_DEATH_EVENT, Event.EventPriority.NORMAL, true, j2ktLambda1@ { server, event ->
-            if (event is Event.Event.PlayerDeathEvent) {
-                val player: Player = event.value.player
+        events.listen(context, Event.EventType.PLAYER_DEATH, Event.EventPriority.NORMAL, true, j2ktLambda1@ { server, event ->
+            if (event is PluginEvent.PlayerDeathEvent) {
+                val player: Player = event.player
                 Logging.log(Logging.Level.INFO, player.getName())
             }
             return@j2ktLambda1 event

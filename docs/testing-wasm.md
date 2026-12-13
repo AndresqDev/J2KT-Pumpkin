@@ -5,7 +5,7 @@ The repository contains two Wasm integration projects:
 - `wasm-tests/uc1`: five API use cases.
 - `wasm-tests/packets`: five packet examples.
 
-Each project compiles translated Java against Pumpkin API `0.1.2` and the Pumpkin Gradle plugin `0.1.2`.
+Each project compiles translated Java against the vendored Pumpkin API `0.2.0` and the Pumpkin Gradle plugin `0.2.0`, using Kotlin 2.5.0 and WIT `pumpkin:plugin@0.2.0`.
 
 ## Run
 
@@ -13,7 +13,7 @@ Each project compiles translated Java against Pumpkin API `0.1.2` and the Pumpki
 ./scripts/test-wasm.sh
 ```
 
-The script publishes `pumpkin-api-kt` to Maven Local when it is not already present. Set `PUMPKIN_API_KT_DIR` to the API checkout when it is not at `/tmp/opencode/pumpkin-api-kt`.
+The script publishes the vendored `pumpkin-api` to Maven Local when the `0.2.0` artifacts are not present. Set `PUMPKIN_API_KT_DIR` only to override the vendored checkout.
 
 It then:
 
@@ -44,6 +44,7 @@ wasm-tests/packets/build/packets.wasm
 | Blocks, entities, mobs, display entities | World |
 | Recipes, datapacks, enchantments | Content |
 | Boss bars | Runtime validation in TPSBar Java |
+| WASI preview1 shim | Component load and Kotlin/Wasm runtime |
 | Java and Bedrock packets | Packets |
 | Data folder path | Core |
 
@@ -51,4 +52,4 @@ World generation is outside the project scope.
 
 ## Limits
 
-The suite validates translation, Kotlin compilation, WIT component generation, and Wasm validation. It does not run a Pumpkin server or simulate a Minecraft client. Runtime behavior is tested separately by the TPSBar Java plugin against a Pumpkin nightly server.
+The suite validates translation, Kotlin compilation, WIT component generation, and Wasm validation. Runtime behavior is tested against Pumpkin `0.3.0+26.4-26.70` with the vendored component pipeline. The generated components import `pumpkin:plugin@0.2.0` and no WASI Preview 1/2 interfaces; the bundled shim keeps the stock Kotlin/Wasm runtime self-contained on Pumpkin's WASI Preview 3 host.
