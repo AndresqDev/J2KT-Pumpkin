@@ -22,6 +22,10 @@ remaining release gate.
 - Probe B: an `onLoad` that calls only the synchronous `Logging.log` loads.
 - Probe C: an `onLoad` that calls the synchronous `context.getDataFolder()` and
   logs its return value loads (`J2KT folder probe: data`).
+- Probe D: a plugin that extends `PumpkinCompatPlugin` with an empty `onLoad`
+  loads.
+- Probe E: the same compat plugin with a non-empty metadata permission list
+  loads, auto-approves the permission, and reaches `onLoad`.
 
 ## Fixes found during runtime bring-up
 
