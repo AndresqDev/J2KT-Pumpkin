@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  PUMPKIN_API_VERSION: "0.1.2"
-  WIT_VERSION: "0.1.0"
+  PUMPKIN_API_VERSION: "0.2.0"
+  WIT_VERSION: "0.2.0"
 
 jobs:
   build:
@@ -97,7 +97,7 @@ jobs:
           - WIT: pumpkin:plugin@${WIT_VERSION}
           - Java: 21
 
-          Use the JAR with the Java stub and a Pumpkin API 0.1.2 project.
+          Use the JAR with the Java stub 0.3.0 and a Pumpkin API 0.2.0 project.
           Verify the download with the SHA-256 file.
           EOF
 
