@@ -1,0 +1,84 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "org.pumpkinmc",
+    "module": "pumpkin-api-kt-gradle-plugin",
+    "version": "0.2.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.4.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "files": [
+        {
+          "name": "pumpkin-api-kt-gradle-plugin-0.2.0.jar",
+          "url": "pumpkin-api-kt-gradle-plugin-0.2.0.jar",
+          "size": 47363,
+          "sha512": "479d25bf81e1f53491def6f6d97f80e40e41951f3f4f7354ed7cc8a2ca1fc52c17b05a81722ad8614cdc81ed5dad60aa7199e27dcf57addb3ebc85a1ecc5e8eb",
+          "sha256": "13cd7533698929d5754d78161b2fd77d5763467f22617dc329290fdddaf0ce97",
+          "sha1": "a478605f580fa8d0133c343c7c2a98502aa8b74c",
+          "md5": "45599ffa0cac4f2d5978a5e081b47bf1"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "files": [
+        {
+          "name": "pumpkin-api-kt-gradle-plugin-0.2.0.jar",
+          "url": "pumpkin-api-kt-gradle-plugin-0.2.0.jar",
+          "size": 47363,
+          "sha512": "479d25bf81e1f53491def6f6d97f80e40e41951f3f4f7354ed7cc8a2ca1fc52c17b05a81722ad8614cdc81ed5dad60aa7199e27dcf57addb3ebc85a1ecc5e8eb",
+          "sha256": "13cd7533698929d5754d78161b2fd77d5763467f22617dc329290fdddaf0ce97",
+          "sha1": "a478605f580fa8d0133c343c7c2a98502aa8b74c",
+          "md5": "45599ffa0cac4f2d5978a5e081b47bf1"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "pumpkin-api-kt-gradle-plugin-0.2.0-sources.jar",
+          "url": "pumpkin-api-kt-gradle-plugin-0.2.0-sources.jar",
+          "size": 4453,
+          "sha512": "0a57d55a46b5e5d048f22b34373703871307f7b3deab4dc81ba505ef064b98bfd836cbcd7f08c46a8c089e462dcf49d5259370f5e079490c173910f53fe34c2d",
+          "sha256": "83fd1c5229fa05614e3edc0b15765d562a1b0f6d761e01ea1f4ed905d756585b",
+          "sha1": "5b5dd41251c10d5dbcb6bed44af218f1fd51b019",
+          "md5": "5c776ab09cbaa00eff9db0e97b5ed058"
+        }
+      ]
+    }
+  ]
+}

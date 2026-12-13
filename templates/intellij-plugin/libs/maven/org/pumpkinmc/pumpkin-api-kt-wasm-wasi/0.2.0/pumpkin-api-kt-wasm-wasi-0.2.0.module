@@ -1,10 +1,10 @@
 {
   "formatVersion": "1.1",
   "component": {
-    "url": "../../pumpkin-api-kt/0.1.2/pumpkin-api-kt-0.1.2.module",
+    "url": "../../pumpkin-api-kt/0.2.0/pumpkin-api-kt-0.2.0.module",
     "group": "org.pumpkinmc",
     "module": "pumpkin-api-kt",
-    "version": "0.1.2",
+    "version": "0.2.0",
     "attributes": {
       "org.gradle.status": "release"
     }
@@ -29,19 +29,19 @@
           "group": "org.jetbrains.kotlin",
           "module": "kotlin-stdlib",
           "version": {
-            "requires": "2.4.0"
+            "requires": "2.5.0"
           }
         }
       ],
       "files": [
         {
-          "name": "pumpkin-api-kt-wasm-wasi-0.1.2.klib",
-          "url": "pumpkin-api-kt-wasm-wasi-0.1.2.klib",
-          "size": 2090594,
-          "sha512": "21103100831579acd1b61686abf1986d148435bafd7eda4c081d61c284092aea5d4e985e173b898e2c8b7e61a788b1d7c2aa48869730dda6a19ef75c22ebe603",
-          "sha256": "32f2aea32205779ff1d712ac9731ee63fe997545946d5401f1ab1ed6dc0833d9",
-          "sha1": "29ed158d71c34b3f96322426de5ede0be81eabd6",
-          "md5": "ac5eb9048f54de4366e45b0f1e1ba8bd"
+          "name": "pumpkin-api-kt-wasm-wasi-0.2.0.klib",
+          "url": "pumpkin-api-kt-wasm-wasi-0.2.0.klib",
+          "size": 3204572,
+          "sha512": "2f5488459042d8eed04db1296a7c297da2470237c501dad014608e207870a403c8cc40d1402f0fca89147b0e00a5e765dfc6562004204df9a7e4915789c7f868",
+          "sha256": "4294e04662deeddfda4667d34f620d16a5ea90aa1f2341732dc2faeefb8e8b8f",
+          "sha1": "7ce29a1cdbc5c6c10ec3f4263624e38bc00896f1",
+          "md5": "e8b3f90a49452752c13c972216d8e3e9"
         }
       ]
     },
@@ -59,19 +59,19 @@
           "group": "org.jetbrains.kotlin",
           "module": "kotlin-stdlib",
           "version": {
-            "requires": "2.4.0"
+            "requires": "2.5.0"
           }
         }
       ],
       "files": [
         {
-          "name": "pumpkin-api-kt-wasm-wasi-0.1.2.klib",
-          "url": "pumpkin-api-kt-wasm-wasi-0.1.2.klib",
-          "size": 2090594,
-          "sha512": "21103100831579acd1b61686abf1986d148435bafd7eda4c081d61c284092aea5d4e985e173b898e2c8b7e61a788b1d7c2aa48869730dda6a19ef75c22ebe603",
-          "sha256": "32f2aea32205779ff1d712ac9731ee63fe997545946d5401f1ab1ed6dc0833d9",
-          "sha1": "29ed158d71c34b3f96322426de5ede0be81eabd6",
-          "md5": "ac5eb9048f54de4366e45b0f1e1ba8bd"
+          "name": "pumpkin-api-kt-wasm-wasi-0.2.0.klib",
+          "url": "pumpkin-api-kt-wasm-wasi-0.2.0.klib",
+          "size": 3204572,
+          "sha512": "2f5488459042d8eed04db1296a7c297da2470237c501dad014608e207870a403c8cc40d1402f0fca89147b0e00a5e765dfc6562004204df9a7e4915789c7f868",
+          "sha256": "4294e04662deeddfda4667d34f620d16a5ea90aa1f2341732dc2faeefb8e8b8f",
+          "sha1": "7ce29a1cdbc5c6c10ec3f4263624e38bc00896f1",
+          "md5": "e8b3f90a49452752c13c972216d8e3e9"
         }
       ]
     },
@@ -88,13 +88,13 @@
       },
       "files": [
         {
-          "name": "pumpkin-api-kt-wasm-wasi-0.1.2-sources.jar",
-          "url": "pumpkin-api-kt-wasm-wasi-0.1.2-sources.jar",
-          "size": 524298,
-          "sha512": "d3ecd1e6b01fedc3ede72fd769ddb20422b0db4efe91bc35f65dcf2fe3481349338ca21725a070bfe20c4823a3f2bc3cb15b9da193073de3749d6ddb0a1d6214",
-          "sha256": "2c242bec3e730d3e6624365ee072a5be3026ae574d3d98dbec0dcb1137bde28a",
-          "sha1": "ec64dbd0b06c631cd517b47d907fa18ab87b10ee",
-          "md5": "27acb051e7b1e6f2ade80bf2dfd608cb"
+          "name": "pumpkin-api-kt-wasm-wasi-0.2.0-sources.jar",
+          "url": "pumpkin-api-kt-wasm-wasi-0.2.0-sources.jar",
+          "size": 598481,
+          "sha512": "2aa7434eabdee7e28161acec6d9eba232469bee2e4ce5360a11db59d4bcf989cfd7b2c626f1087391a74ecd1cc6f501aa3fc60405cc06fbf61657df58c3cfec7",
+          "sha256": "3b73a75c4850a513edac62e266a6c08d53745bbc4fc2aa6348852322b2747c84",
+          "sha1": "45e3dec64032837383f9818740889ec33e0b5d7a",
+          "md5": "9e1b0ec0935916e001d10c1457bfe7ca"
         }
       ]
     }

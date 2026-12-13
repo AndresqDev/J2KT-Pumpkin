@@ -2,8 +2,8 @@ import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import java.security.MessageDigest
 
 plugins {
-    kotlin("multiplatform") version "2.4.0"
-    id("org.pumpkinmc.plugin") version "0.1.2"
+    kotlin("multiplatform") version "2.5.0"
+    id("org.pumpkinmc.plugin") version "0.2.0"
 }
 
 group = "com.example"
@@ -33,7 +33,7 @@ kotlin {
 }
 
 pumpkin {
-    apiVersion.set("0.1.2")
+    apiVersion.set("0.2.0")
     pluginClass.set("com.example.template.TemplatePlugin")
 }
 
@@ -97,7 +97,7 @@ tasks.register("buildWasm") {
             .joinToString("") { "%02x".format(it) }
         val summary = buildString {
             appendLine("Pumpkin Java to Kotlin to Wasm build")
-            appendLine("API version: 0.1.2")
+            appendLine("API version: 0.2.0")
             appendLine("Wasm name: ${wasmArtifactName.get()}")
             appendLine("Plugin class: com.example.template.TemplatePlugin")
             appendLine("Wasm: ${destination.relativeTo(projectDir)}")

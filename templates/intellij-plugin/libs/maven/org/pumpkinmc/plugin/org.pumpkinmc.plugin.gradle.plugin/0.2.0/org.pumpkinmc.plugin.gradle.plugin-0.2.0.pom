@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>org.pumpkinmc.plugin</groupId>
   <artifactId>org.pumpkinmc.plugin.gradle.plugin</artifactId>
-  <version>0.1.2</version>
+  <version>0.2.0</version>
   <packaging>pom</packaging>
   <name>Pumpkin Kotlin Gradle Plugin</name>
   <description>Gradle plugin that builds Kotlin/Wasm Pumpkin plugins from the published API source snapshot.</description>
@@ -34,7 +34,7 @@
     <dependency>
       <groupId>org.pumpkinmc</groupId>
       <artifactId>pumpkin-api-kt-gradle-plugin</artifactId>
-      <version>0.1.2</version>
+      <version>0.2.0</version>
     </dependency>
   </dependencies>
 </project>

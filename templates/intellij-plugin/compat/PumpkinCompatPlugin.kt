@@ -32,7 +32,9 @@ abstract class PumpkinCompatPlugin : PumpkinPlugin() {
         eventId: UInt,
         server: Server,
         event: Event.Event,
-    ): Event.Event = eventRegistry.dispatch(eventId, server, event)
+    ) {
+        eventRegistry.dispatch(eventId, server, event)
+    }
 
     override fun handleCommand(
         commandId: UInt,
@@ -132,24 +134,57 @@ class IpcRegistry {
 }
 
 class EventRegistry {
+    private data class Handler(
+        val type: Event.EventType,
+        val blocking: Boolean,
+        val listener: (Server, PluginEvent) -> PluginEvent,
+    )
+
     private var nextId = 0u
-    private val handlers = mutableMapOf<UInt, (Server, Event.Event) -> Event.Event>()
+    private val handlers = mutableMapOf<UInt, Handler>()
 
     fun listen(
         context: Context,
         type: Event.EventType,
         priority: Event.EventPriority,
         blocking: Boolean,
-        listener: (Server, Event.Event) -> Event.Event,
+        listener: (Server, PluginEvent) -> PluginEvent,
     ): EventSubscription {
         val id = nextId++
-        handlers[id] = listener
+        handlers[id] = Handler(type, blocking, listener)
         context.registerEvent(id, type, priority, blocking)
         return EventSubscription { handlers.remove(id) }
     }
 
-    internal fun dispatch(eventId: UInt, server: Server, event: Event.Event): Event.Event =
-        handlers[eventId]?.invoke(server, event) ?: event
+    internal fun dispatch(eventId: UInt, server: Server, event: Event.Event) {
+        val handler = handlers[eventId] ?: return
+        val decoded = EventCodec.decode(handler.type, event) ?: return
+
+        val result = try {
+            handler.listener(server, decoded)
+        } catch (failure: Throwable) {
+            decoded.cleanup()
+            pumpkin.Logging.log(
+                pumpkin.Logging.Level.WARN,
+                "J2KT event listener for ${handler.type} failed: ${failure.message ?: failure::class.simpleName}",
+            )
+            return
+        }
+
+        if (!handler.blocking || result !== decoded) {
+            // Non-blocking handlers are read-only. A replacement object is also
+            // not written back: only mutations on the decoded record are applied.
+            decoded.cleanup()
+            return
+        }
+
+        decoded.writeBack(event).onFailure { failure ->
+            pumpkin.Logging.log(
+                pumpkin.Logging.Level.WARN,
+                "J2KT event write-back for ${handler.type} failed: ${failure.message ?: failure::class.simpleName}",
+            )
+        }
+    }
 }
 
 class EventSubscription internal constructor(
@@ -187,9 +222,31 @@ class CommandRegistry {
     ) {
         val id = nextId++
         handlers[id] = handler
-        // Attach the dispatch handler before registering the node. Without this
-        // the host registers a command with no executor.
+        // Attach the executor before registering; otherwise the host exposes
+        // the command node without a dispatch handler.
         command.executeWithHandlerId(id)
+        context.registerCommand(command, permission)
+    }
+
+    fun registerWithArgs(
+        context: Context,
+        command: Command,
+        permission: String,
+        rootHandler: (CommandSender, Server, ConsumedArgs) -> Int,
+        argsHandler: (CommandSender, Server, ConsumedArgs) -> Int,
+    ) {
+        val rootId = nextId++
+        val argsId = nextId++
+        handlers[rootId] = { sender, server, args -> Result.success(rootHandler(sender, server, args)) }
+        handlers[argsId] = { sender, server, args -> Result.success(argsHandler(sender, server, args)) }
+
+        command.executeWithHandlerId(rootId)
+        val argsNode = CommandNode.argument(
+            "args",
+            pumpkin.Command.ArgumentType.String(pumpkin.Command.StringType.GREEDY),
+        )
+        argsNode.executeWithHandlerId(argsId)
+        command.then(argsNode)
         context.registerCommand(command, permission)
     }
 
