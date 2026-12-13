@@ -24,9 +24,10 @@ minimal probe in [`wasm-tests/event-probe`](../wasm-tests/event-probe).
 - Console command output: `core command executed by Server`.
 - Plugin logs include `core use case loading in data`, world state, and
   `delayed task on ... tps`.
-- A command-only probe validates the **player** command path end to end with the
-  external client: the plugin logs `command-probe invoked by j2kt-tester`, the
-  client receives `probe command ok for j2kt-tester`, and the store stays alive.
+- A command-only probe ([`wasm-tests/command-probe`](../wasm-tests/command-probe))
+  validates the **player** command path end to end with the external client: the
+  plugin logs `command-probe invoked by j2kt-tester`, the client receives
+  `probe command ok for j2kt-tester`, and the store stays alive.
 - The player join handler **body** runs: the server applies the new join message
   (`Welcome j2kt-tester`) and the player receives `Use /j2ktcore to test the
   plugin`. The process then traps while returning from the event export; see the
