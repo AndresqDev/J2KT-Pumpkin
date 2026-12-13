@@ -1,0 +1,169 @@
+diff --git a/crates/core/src/async_.rs b/crates/core/src/async_.rs
+index fd3ce889..fb40e4c9 100644
+--- a/crates/core/src/async_.rs
++++ b/crates/core/src/async_.rs
+@@ -66,8 +66,8 @@ impl AsyncFilterSet {
+             let matches = match filter {
+                 SyncFilter::All => true,
+                 SyncFilter::Function(s) => *s == name_to_test,
+-                SyncFilter::Import(s) => is_import && *s == name_to_test,
+-                SyncFilter::Export(s) => !is_import && *s == name_to_test,
++                SyncFilter::Import(s) => is_import && (s == "all" || *s == name_to_test),
++                SyncFilter::Export(s) => !is_import && (s == "all" || *s == name_to_test),
+             };
+             if matches {
+                 self.used_options.insert(i);
+diff --git a/crates/kotlin/src/lib.rs b/crates/kotlin/src/lib.rs
+index 8c84838c..98a59316 100644
+--- a/crates/kotlin/src/lib.rs
++++ b/crates/kotlin/src/lib.rs
+@@ -1340,6 +1340,50 @@ impl WorldGenerator for Kotlin {
+                     }}
+                 }}
+ 
++                /**
++                 * Runs a nested suspend block on the current component task and drives its
++                 * waitable set. Unlike [blockOn], this keeps the active task context, which
++                 * is required for host imports lowered with the async ABI.
++                 */
++                fun <T> blockOnCurrent(block: suspend () -> T): T {{
++                    val slot = cmContextGet0()
++                    if (slot == 0) {{
++                        return blockOn(block)
++                    }}
++                    val state = RepTable.get(slot - 1) as TaskState
++                    var finalResult: Result<T>? = null
++                    var done = false
++                    block.startCoroutine(object : Continuation<T> {{
++                        override val context: CoroutineContext = EmptyCoroutineContext
++                        override fun resumeWith(result: Result<T>) {{
++                            done = true
++                            finalResult = result
++                        }}
++                    }})
++                    kotlin.wasm.unsafe.withScopedMemoryAllocator {{ pollAlloc ->
++                        val payloadPtr = pollAlloc.allocate(8).address.toInt()
++                        while (!done && state.taskFailure == null) {{
++                            state.drainReady()
++                            if (done) break
++                            val ws = state.ensureWaitableSet()
++                            val event0 = if (state.readyQueue.isNotEmpty()) {{
++                                cmWaitableSetPoll(ws, payloadPtr)
++                            }} else {{
++                                cmWaitableSetWait(ws, payloadPtr)
++                            }}
++                            if (event0 != EVENT_NONE) {{
++                                val event1 = payloadPtr.ptr.loadInt()
++                                val event2 = (payloadPtr + 4).ptr.loadInt()
++                                cmWaitableJoin(event1, 0)
++                                val cont = state.waiters.remove(event1)
++                                cont?.resume(event2)
++                            }}
++                        }}
++                    }}
++                    state.taskFailure?.let {{ throw it }}
++                    return finalResult!!.getOrThrow()
++                }}
++
+                 internal suspend fun awaitWaitable(waitable: Int): Int {{
+                     val state = currentTaskState()
+                     val ws = state.ensureWaitableSet()
+@@ -2864,6 +2908,15 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+         private_src_imported_fn_name: &String,
+         is_async: bool,
+     ) {
++        // A sync import that is async in WIT is exposed as a normal function
++        // but uses the async canonical ABI and blocks through the component
++        // async runtime. The sync canonical lowering deadlocks in hosts that
++        // require async component-model support (for example Pumpkin 0.3.x).
++        let blocking_async = !is_async && func.kind.is_async();
++        if blocking_async {
++            self.r#gen.needs_async_runtime = true;
++        }
++
+         // TODO reconsider whether we want kdoc here
+         self.src.push_str(&self.kotlin_signature(
+             func,
+@@ -2885,11 +2938,15 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+             "// <editor-fold defaultstate=\"collapsed\" desc=\"Generated Canonical ABI Adapter Code\">\n",
+         );
+ 
+-        if !is_async {
++        if !is_async && !blocking_async {
++            // Use the component realloc allocator rather than a scoped allocator.
++            // Synchronous imports with host-owned return values (strings/lists)
++            // free that memory inside the adapter; nesting a ScopedMemoryAllocator
++            // under an async export task deadlocks Wasmtime/Pumpkin.
++            let heap_alloc_fqn = self.r#gen.opts.support_package_fqn("HeapMemoryAllocator");
+             self.src
+-                .push_str("kotlin.wasm.unsafe.withScopedMemoryAllocator { allocator ->\n");
+-            // because the line doesn't perfectly end with a {, need to manually increase the indent
+-            self.src.indent(1);
++                .push_str(&format!("val allocator = {heap_alloc_fqn}()\n"));
++            self.src.push_str("try {\n");
+ 
+             let mut f =
+                 FunctionBindgen::new(self, &private_src_imported_fn_name, func.kind.clone());
+@@ -2923,7 +2980,8 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+             let FunctionBindgen { src, .. } = f;
+ 
+             self.src.push_str(&String::from(src));
+-            // no need to manually deindent, because the line ends with a }
++            self.src.push_str("} finally {\n");
++            self.src.push_str("  allocator.freeAll()\n");
+             self.src.push_str("}\n");
+         } else {
+             let sig = self
+@@ -2932,6 +2990,19 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+             let heap_alloc_fqn = self.r#gen.opts.support_package_fqn("HeapMemoryAllocator");
+             let async_support_fqn = self.r#gen.opts.support_package_fqn("AsyncSupport");
+ 
++            if blocking_async {
++                let ret_ty = if matches!(func.kind, FunctionKind::Constructor(_)) {
++                    "kotlin.Int".to_string()
++                } else {
++                    func.result
++                        .as_ref()
++                        .map(|ty| self.type_name(ty))
++                        .unwrap_or_else(|| "kotlin.Unit".to_string())
++                };
++                self.src
++                    .push_str(&format!("suspend fun __j2kt_blocking(): {ret_ty} {{\n"));
++            }
++
+             let mut f =
+                 FunctionBindgen::new(self, &private_src_imported_fn_name, func.kind.clone());
+             let _ = f.locals.insert("allocator");
+@@ -3028,6 +3099,13 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+ 
+             let FunctionBindgen { src, .. } = f;
+             self.src.push_str(&String::from(src));
++
++            if blocking_async {
++                self.src.push_str("}\n");
++                self.src.push_str(&format!(
++                    "return {async_support_fqn}.blockOnCurrent {{ __j2kt_blocking() }}\n"
++                ));
++            }
+         }
+ 
+         self.src.push_str("// </editor-fold>\n");
+@@ -3040,7 +3118,8 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+ 
+     /// returns the exact name of the generated private __wasm_import_... function
+     fn push_import_private_src_impl(&mut self, func: &Function, is_async: bool) -> String {
+-        let variant = if is_async {
++        let async_abi = is_async || func.kind.is_async();
++        let variant = if async_abi {
+             AbiVariant::GuestImportAsync
+         } else {
+             AbiVariant::GuestImport
+@@ -3048,7 +3127,7 @@ internal val {vtable_name}: {vtable_class}<{kt_payload_ty}> = {vtable_class}(
+         let sig = self.resolve.wasm_signature(variant, func);
+         self.private_top_level_src.push_str("\n");
+ 
+-        let wasm_import_name = if is_async {
++        let wasm_import_name = if async_abi {
+             format!("[async-lower]{}", func.name)
+         } else {
+             func.name.clone()
