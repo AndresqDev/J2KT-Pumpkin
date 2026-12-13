@@ -1,9 +1,9 @@
 # Runtime status (experimental)
 
 This branch updates the Java-to-Kotlin stack to Pumpkin's v0.2 WIT and Pumpkin
-0.3.0. The build, translation, componentization, and static validation are green.
-Live execution of the full use-case plugin is **not yet green** and is the
-remaining release gate.
+0.3.0. The build, translation, componentization, command/task runtime, and
+static validation are green. Player-event simulation remains to be automated
+with a protocol-778 bot.
 
 ## Verified
 
@@ -15,17 +15,14 @@ remaining release gate.
 - Both Wasm projects compile and assemble components; `wasm-tools validate`
   passes. The generated component imports `pumpkin:plugin@0.2.0` and no WASI
   Preview 1/2 interfaces.
-- On Pumpkin `0.3.0+26.4-26.70` x86_64, a minimal translated component with an
-  empty `onLoad` loads and reports its metadata (`Loaded j2kt-minimal (1)`).
-- Probe A: an `onLoad` that calls only the async import
-  `context.reloadCommandsForEveryone()` loads.
-- Probe B: an `onLoad` that calls only the synchronous `Logging.log` loads.
-- Probe C: an `onLoad` that calls the synchronous `context.getDataFolder()` and
-  logs its return value loads (`J2KT folder probe: data`).
-- Probe D: a plugin that extends `PumpkinCompatPlugin` with an empty `onLoad`
-  loads.
-- Probe E: the same compat plugin with a non-empty metadata permission list
-  loads, auto-approves the permission, and reaches `onLoad`.
+- On Pumpkin `0.3.0+26.4-26.70` x86_64, the full `j2kt-core-use-case` component
+  loads, registers permissions, runs `onLoad`, logs heap/world state, schedules
+  delayed/repeating tasks, executes `/j2ktcore`, and unloads.
+- Cold component load takes about 124 seconds on the test host; with the
+  Pumpkin component cache present, startup takes about 182 ms.
+- Console command output: `core command executed by Server`.
+- Plugin logs include `core use case loading in data`, world state, and
+  `delayed task on ... tps`.
 
 ## Fixes found during runtime bring-up
 
@@ -45,32 +42,31 @@ remaining release gate.
 The generator changes are applied to the pinned Kotlin/wit-bindgen PR and
 captured in [`pumpkin-api/tools/wit-bindgen-j2kt.patch`](../pumpkin-api/tools/wit-bindgen-j2kt.patch).
 
-## Remaining blocker
+## Probes
 
-The full `CoreUseCasePlugin` component still does not reach its first log line.
-The plugin process remains alive but does not log `core use case loading...`, even
-after the three probes above pass. The next isolation target is the
-`PumpkinCompatPlugin` base class and the first statements of the full `onLoad`
-(resource constructors for `Permission`/`Command`, `context.registerPermission`,
-`context.getServer`).
+The following isolated probes load on Pumpkin 0.3.0 x86_64:
 
-The full component is also much larger than the probes (about 1.1 MB versus
-100 KB), so the next run should distinguish JIT/component load time from guest
-execution. `wasmtime compile` succeeds on the full component in about 8 seconds.
+- empty `onLoad`;
+- only an async import (`context.reloadCommandsForEveryone()`);
+- only a synchronous `Logging.log`;
+- `"..." + context.getDataFolder()` returning `data`;
+- `PumpkinCompatPlugin` with an empty `onLoad`;
+- `PumpkinCompatPlugin` with metadata permissions (auto-approved).
 
-## ARM64 host note
+The full uc1 component was initially reported as blocked because the first
+checks used timeouts shorter than the cold JIT load time. With a long enough
+startup window it runs correctly.
 
-The Oracle ARM64 VPS can build and publish the whole stack, but Pumpkin's ARM64
-binary fails to load even the minimal component with:
+## Pending
 
-```text
-Failed to load plugin as component: unable to make memory executable
-```
-
-The identical minimal component loads on x86_64, and `wasmtime compile` succeeds
-on ARM64. This points at the ARM64 Pumpkin host/Wasmtime executable environment
-rather than the generated component. Runtime validation should use an x86_64
-Pumpkin host until that host-side issue is resolved.
+- Player-event runtime simulation. `mineflayer` 1.68 / `minecraft-protocol` 1.68
+  do not support Pumpkin's protocol 778. The next option is Pumpkin's own
+  headless client bot (`tools/pumpkin-headless-client-bot`), adapted to connect
+  to an external server.
+- ARM64 host: Pumpkin's ARM64 binary fails to load even the minimal component
+  with `unable to make memory executable`, while the identical component loads
+  on x86_64 and `wasmtime compile` succeeds on ARM64. This is a host/Wasmtime
+  environment issue; use an x86_64 Pumpkin host for runtime validation.
 
 ## Commands used
 
@@ -84,6 +80,7 @@ java -jar build/libs/j2kt-pumpkin-0.2.0-all.jar \
   --classpath libs/pumpkin-stub.jar examples/wasm/use-cases/uc1
 ./gradlew -p wasm-tests/uc1 build
 
-# Inspect the component
-wasm-tools component wit wasm-tests/uc1/build/uc1.wasm
+# Run with a warm component cache
+mkdir -p cache
+./pumpkin
 ```
