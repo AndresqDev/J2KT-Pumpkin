@@ -66,11 +66,21 @@ Findings:
 - Both blocking and non-blocking listeners trap; blocking traps inside/after
   `set-player-join`, non-blocking traps after `cleanup()`.
 - Leaking the child resources and zeroing the wrapper handle do not help.
+- Forcing a real async suspension inside the handler
+  (`server.getAllEnchantmentIds()` succeeds) does not help.
+- Zeroing the event handle in the bridge and at the end of `dispatch` does not
+  help.
+- Bypassing `AsyncSupport.startTask` with a direct synchronous adapter removes
+  the original epilogue trap but introduces an earlier cast failure in the
+  generated export wrapper, so it is not a workaround.
 - The same failure occurs with a listener that performs no host imports, so the
   listener logic is not involved.
 - Commands (`handle-command`) and scheduled tasks (`handle-task`) use the same
   async export machinery and work. The only difference is `handle-event` takes
   `event: borrow<event>`.
+- Kotlin 2.5.0 is the latest published compiler. The generator branch tip is
+  still `Snowiiii/wit-bindgen@40c47bf`; Pumpkin `master` still passes
+  `Resource::new_borrow(owned.rep())` and drops the owned event after the call.
 
 This points at the borrow resource teardown in the Kotlin async-lift path (the
 `wit-bindgen` Kotlin PR plus Kotlin 2.5.0), not at the plugin or the compat
